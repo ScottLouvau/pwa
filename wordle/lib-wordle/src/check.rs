@@ -298,8 +298,13 @@ pub fn assess(answer: Word, guesses: Vec<Word>, valid: &Vec<Word>, mut answers_l
             let strategy_next = player.choose(&guesses, turns + 1, &answers_left);
 
             if count_left < 40 {
-                // Compute average turns remaining for each answer remaining answer (best last)
-                let ranked = rank_all_cluster(&answers_left, &answers_left);
+                let letters_found = |option: &(f64, Word, ClusterVector)| {
+                    answers_left.iter().map(|answer| Response::score(option.1, *answer).known_count()).sum::<u8>()
+                };
+
+                // Sort by average turns descending, then letters found ascending (best last).
+                let mut ranked = rank_all_cluster(&answers_left, &answers_left);
+                ranked.sort_by(|l, r| r.0.total_cmp(&l.0).then_with(|| letters_found(l).cmp(&letters_found(r))));
                 let best_score = ranked.last().unwrap().0;
 
                 // Since we're showing in-cluster options, make sure to add a newline before other choices
@@ -320,9 +325,7 @@ pub fn assess(answer: Word, guesses: Vec<Word>, valid: &Vec<Word>, mut answers_l
                     let mut valid_scored = rank_all_cluster(valid, &answers_left);
                     let best_valid_score = valid_scored.last().map_or(best_score, |option| option.0.min(best_score));
                     valid_scored.retain(|option| option.0 == best_valid_score && !answers_left.contains(&option.1));
-                    valid_scored.sort_by_cached_key(|option| {
-                        answers_left.iter().map(|answer| Response::score(option.1, *answer).known_count()).sum::<u8>()
-                    });
+                    valid_scored.sort_by_cached_key(letters_found);
 
                     for option in valid_scored.iter().rev().take(5) {
                         if need_newline { need_newline = false; result += "\n"; }
@@ -486,6 +489,11 @@ mod tests {
 
 4) yyyyy: 🟩🟩🟩🟩🟩 -> 1
 ");
+
+        // Among in-cluster ties, show the guess finding the most letters last.
+        let answers = vec![w("crane"), w("crank"), w("caper")];
+        result = super::assess(w("crane"), vec![w("boost"), w("crane")], &valid, answers, &mut player);
+        assert!(result.contains("    * crank  2.67  [2]\n    * caper  2.67  [2]\n    * crane  2.67  [2]"));
 
         // Show only the five best out-of-cluster ties, most letters found first.
         let answers = vec![w("squad"), w("sappy"), w("sassy"), w("savvy")];
