@@ -166,20 +166,26 @@ impl WordleTree {
     /// Match against the sorted actual answers, even when random guesses include more words.
     pub fn matching_child(&self, answers: &Vec<Word>) -> Option<usize> {
         let children = self.subtree.as_ref()?;
+
+        // Every answer left got the same response to the last guess.
         let guess = match self.next_guess {
             WordleGuess::Specific(word) => Some(word),
             WordleGuess::Random => None,
         };
         let response = guess.zip(answers.first()).map(|(g, a)| Response::score(g, *a));
+
+        // Stop on an exact match. Otherwise prefer a length rule to the wildcard.
         let mut best: Option<usize> = None;
         for (i, child) in children.iter().enumerate() {
             if child.identifier.matches(guess, response, answers) {
                 if child.identifier.is_cluster() { return Some(i); }
+
                 if best.is_none_or(|b| child.identifier.is_more_specific(&children[b].identifier)) {
                     best = Some(i);
                 }
             }
         }
+
         best
     }
 
