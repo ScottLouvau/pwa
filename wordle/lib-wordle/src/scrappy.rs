@@ -1,12 +1,7 @@
-use std::collections::HashMap;
-use crate::{word::Word, rank, response::ResponseSet, clubs::Clubs, wordle_tree::{WordleTree, WordleGuess}, cluster_vector::ClusterVector};
+use std::collections::{HashMap, HashSet};
+use crate::{bit_vector_slice::BitVectorSlice, word::Word, rank, response::{Response, ResponseSet}, clubs::Clubs, wordle_tree::{WordleTree, WordleGuess}, cluster_vector::ClusterVector};
 
-const MIN_TOTAL_TURNS_IMPROVEMENT: f64 = 3.0;
-
-// TODO:
-//  - Show when specific guesses are needed after the third one.
-//  - Savings from guessing after first standard?
-//  - Outer Turns for a realistic simulation; guesses based on known letter count, not cluster count left.
+pub const MIN_TOTAL_TURNS_IMPROVEMENT: f64 = 3.0;
 
 // TODO: Take in a tree and figure out the next guess rather than assuming a standard one.
 
@@ -82,4 +77,263 @@ fn run_best_turns(words: &Vec<Word>, next_guess: Option<Word>, valid: &Vec<Word>
     
     //format!("*      {outer_turns:2}")
     None
+}
+
+struct Improvement {
+    situation: String,
+    answers: usize,
+    words: usize,
+    before: f64,
+    guess: Word,
+    after: f64,
+}
+
+impl Improvement {
+    fn saved(&self) -> f64 { self.before - self.after }
+    fn difficulty(&self) -> f64 { self.before / self.answers as f64 }
+
+    fn row(&self) -> String {
+        format!("{:6.2}  {:3} {:5}  {:5.2} -> {:5.2}  {}  {}\n", self.saved(), self.answers, self.words,
+            self.difficulty(), self.after / self.answers as f64, self.guess, self.situation)
+    }
+}
+
+/// Compare changing the last standard guess with adding rules after all standards.
+/// The two lists are alternatives. Replacing a guess changes all its descendants.
+pub fn improve(guesses: &Vec<Word>, answers: &Vec<Word>, valid: &Vec<Word>, random_valid: bool, depth: usize, minimum: f64, shortlist: usize) -> String {
+    let words = if random_valid { valid } else { answers };
+    let mut replacements = Vec::new();
+    let mut additions = Vec::new();
+    let mut followups = Vec::new();
+    let mut prefix = guesses.clone();
+    let last = prefix.pop().unwrap();
+
+    // Find answer-bearing situations before the last standard guess. Keep valid-only
+    // words in each situation, but remove games already won by earlier guesses.
+    let mut by_answer = HashMap::new();
+    let mut by_word = HashMap::new();
+    rank::split_all(answers, &prefix, ResponseSet::new(), &mut by_answer);
+    rank::split_all(words, &prefix, ResponseSet::new(), &mut by_word);
+    for (responses, cluster) in by_answer {
+        if prefix.contains(&cluster[0]) { continue; }
+        let possible = &by_word[&responses];
+        if !prefix.is_empty() {
+            let replacement = best_change(&cluster, possible, valid, &prefix, Some(last), shortlist);
+            replacements.push(replacement);
+        }
+
+        for (child, options) in children(&cluster, possible, last) {
+            let addition = best_change(&child, &options, valid, guesses, None, shortlist);
+            if depth > guesses.len() + 1 && addition.saved() > 0.000001 {
+                let mut extended = guesses.clone();
+                extended.push(addition.guess);
+                for (next, remaining) in children(&child, &options, addition.guess) {
+                    let mut item = best_change(&next, &remaining, valid, &extended, None, shortlist);
+                    item.situation.insert_str(addition.situation.len(), &format!(" ({})", addition.guess));
+                    followups.push(item);
+                }
+            }
+            additions.push(addition);
+        }
+    }
+
+    let mode = if random_valid { "random-valid" } else { "random-answers" };
+    let mut result = format!("Opening {guesses:?} ({mode}). Savings are total turns. Before and after are average remaining turns.\n");
+    result += &format!("Show changes saving at least {minimum:.2} turns. Replacement and addition savings overlap.\n");
+    if shortlist > 0 {
+        result += &format!("Above {} matching words, evaluate the top {shortlist} estimated guesses plus the standard. Use --shortlist 0 for exhaustive scoring.\n", BitVectorSlice::CAPACITY);
+    }
+    if !prefix.is_empty() {
+        result += &report(&format!("Replace {last} after {prefix:?}"), &mut replacements, minimum);
+    }
+    result += &report(&format!("Add guess {} after {guesses:?}", guesses.len() + 1), &mut additions, minimum);
+    if depth > guesses.len() + 1 {
+        result += &report(&format!("Add guess {} after the suggested guess (shown in parentheses)", guesses.len() + 2), &mut followups, minimum);
+    }
+    additions.sort_by(|l, r| r.difficulty().total_cmp(&l.difficulty()).then_with(|| l.situation.cmp(&r.situation)));
+    result += &format!("\nHardest situations after {guesses:?} (top 20)\n{HEADER}");
+    for item in additions.iter().take(20) { result += &item.row(); }
+    result
+}
+
+const HEADER: &str = " Saved  Ans Words  Before   After  Guess  Responses\n";
+
+fn report(title: &str, items: &mut Vec<Improvement>, minimum: f64) -> String {
+    items.sort_by(|l, r| r.saved().total_cmp(&l.saved()).then_with(|| l.situation.cmp(&r.situation)));
+    let mut result = format!("\n{title}\n{HEADER}");
+    for item in items.iter().take_while(|i| i.saved() > 0.000001 && i.saved() >= minimum) {
+        result += &item.row();
+    }
+    result
+}
+
+fn children(answers: &Vec<Word>, words: &Vec<Word>, guess: Word) -> Vec<(Vec<Word>, Vec<Word>)> {
+    let mut by_answer = HashMap::new();
+    let mut by_word = HashMap::new();
+    rank::split(answers, guess, &mut by_answer);
+    rank::split(words, guess, &mut by_word);
+    by_answer.into_iter().map(|(r, a)| (a, by_word.remove(&r).unwrap())).collect()
+}
+
+fn best_change(answers: &Vec<Word>, words: &Vec<Word>, valid: &Vec<Word>, guesses: &Vec<Word>, standard: Option<Word>, shortlist: usize) -> Improvement {
+    let mut situation = String::new();
+    let mut used = 0;
+    for guess in guesses {
+        if !situation.is_empty() { situation.push(' '); }
+        used |= guess.letters_in_word();
+        situation += &Response::score(*guess, answers[0]).to_knowns_string(guess);
+    }
+
+    let actual: HashSet<Word> = answers.iter().copied().collect();
+    let letters = |guess: Word| {
+        let new = guess.letters_in_word() & !used;
+        answers.iter().map(|a| (a.letters_in_word() & new).count_ones()).sum::<u32>()
+    };
+    // With exhaustive scoring, skipping the standard and playing randomly
+    // can't beat the best matching guess: it averages all their scores.
+    let mut best = answers[0];
+    let mut best_letters = 0;
+    let mut after = f64::INFINITY;
+    let mut consider = |guess: Word, turns: f64| {
+        if turns > after + 1e-9 { return; }
+        let found = letters(guess);
+        if turns < after - 1e-9 || found > best_letters || (found == best_letters && guess < best) {
+            after = turns;
+            best = guess;
+            best_letters = found;
+        }
+    };
+
+    let before;
+    if words.len() <= BitVectorSlice::CAPACITY {
+        let clubs = Clubs::new(words, valid);
+        let within = clubs.all_vector();
+        let mut mask = BitVectorSlice::new();
+        for (i, word) in words.iter().enumerate() {
+            if actual.contains(word) { mask.add(i); }
+        }
+        let mut cache = HashMap::new();
+        let mut score = |guess| clubs.count_random_turns_after_for(within, mask, guess, &mut cache);
+        before = match standard {
+            Some(guess) => score(guess),
+            None => clubs.count_random_turns_for(within, mask),
+        };
+
+        // A single actual answer can always be played directly, even with many decoys.
+        if answers.len() == 1 {
+            consider(answers[0], 1.0);
+        } else {
+            for guess in valid { consider(*guess, score(*guess)); }
+        }
+    } else {
+        let mut cache = HashMap::new();
+        let mut map = HashMap::new();
+        let mut score = |guess| {
+            rank::split(words, guess, &mut map);
+            answers.len() as f64 + map.values().map(|child| rank::random_turns_for(child, &actual, &mut cache)).sum::<f64>()
+        };
+        for guess in candidates(words, &actual, valid, shortlist) {
+            if guesses.contains(&guess) { continue; }
+            consider(guess, score(guess));
+        }
+        before = match standard {
+            Some(guess) => {
+                let turns = score(guess);
+                consider(guess, turns);
+                turns
+            },
+            None => rank::random_turns_for(words, &actual, &mut cache),
+        };
+    }
+
+    Improvement { situation, answers: answers.len(), words: words.len(), before, guess: best, after }
+}
+
+/// For large clusters, optionally shortlist by the number of matching words left
+/// per answer on a logarithmic scale. Always compute reported turns exactly.
+fn candidates(words: &Vec<Word>, answers: &HashSet<Word>, valid: &Vec<Word>, shortlist: usize) -> Vec<Word> {
+    if answers.len() == 1 { return answers.iter().copied().collect(); }
+    if shortlist == 0 || shortlist >= valid.len() { return valid.clone(); }
+
+    let mut ranked = Vec::new();
+    let mut counts = [0usize; crate::response::ALL_GREEN as usize + 1];
+    let mut responses = Vec::new();
+    let is_answer: Vec<bool> = words.iter().map(|w| answers.contains(w)).collect();
+    for guess in valid {
+        counts.fill(0);
+        responses.clear();
+        for (word, actual) in words.iter().zip(&is_answer) {
+            if guess == word { continue; }
+            let response = Response::score(*guess, *word).value as usize;
+            counts[response] += 1;
+            if *actual { responses.push(response); }
+        }
+        let estimate = responses.iter().map(|r| 1.0 + (counts[*r] as f64).log2() / 2.0).sum::<f64>();
+        ranked.push((estimate, *guess));
+    }
+    ranked.sort_by(|l, r| l.0.total_cmp(&r.0).then_with(|| l.1.cmp(&r.1)));
+    ranked.into_iter().take(shortlist).map(|(_, guess)| guess).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{w, wv};
+
+    #[test]
+    fn specific_probe_and_followup() {
+        let answers = wv("digit, fight, might, tight, wight");
+        let words = wv("bight, dight, digit, dixit, fight, fixit, hight, immit, kight, might, pight, pipit, qubit, tight, wight, zizit");
+        let mut valid = words.clone();
+        valid.extend(wv("clint, soare, tumid, timid, fowth"));
+        let guesses = wv("clint, soare");
+        let choice = best_change(&answers, &words, &valid, &guesses, None, 0);
+        assert_eq!(choice.guess, w("timid"));
+        assert!((choice.before - 22.880208333333332).abs() < 1e-9);
+        assert_eq!(choice.after, 15.5);
+        assert_eq!(choice.situation, "..i.T .....");
+
+        let result = improve(&guesses, &answers, &valid, true, 4, 3.0, 0);
+        assert!(result.contains("7.38    5    16   4.58 ->  3.10  timid"));
+        assert!(result.contains("fowth  ..i.T ..... (timid) tI..."));
+        let result = improve(&guesses, &answers, &valid, true, 3, 10.0, 0);
+        assert!(!result.contains("Add guess 4"));
+        assert!(!result.split("Hardest").next().unwrap().contains("timid  ..i.T ....."));
+    }
+
+    #[test]
+    fn replacement_and_early_wins() {
+        let answers = wv("clint, crust");
+        let valid = wv("clint, soare, curst, crust");
+        let result = improve(&wv("clint, soare"), &answers, &valid, true, 3, 0.0, 0);
+        assert!(result.contains("1.50    1     2   2.50 ->  1.00  crust  C...T"));
+        assert!(result.contains("0.50    1     2   1.50 ->  1.00  crust  C...T s..r."));
+        assert!(!result.contains("CLINT"));
+        let result = improve(&wv("clint, crust"), &answers, &valid, false, 3, 0.0, 0);
+        assert!(!result.contains("C...T"));
+    }
+
+    #[test]
+    fn break_ties_by_new_letters_then_word() {
+        let words = wv("civic, civil");
+        let choice = best_change(&words, &words, &words, &wv("caper"), None, 0);
+        assert_eq!(choice.guess, w("civil"));
+        let choice = best_change(&words, &words, &words, &wv("clamp"), None, 0);
+        assert_eq!(choice.guess, w("civic"));
+    }
+
+    #[test]
+    fn large_replacement() {
+        let answers = wv("aaaaa, bbbbb");
+        let mut valid = answers.clone();
+        for first in 'c'..='r' {
+            for second in 'c'..='r' {
+                valid.push(w(&format!("bbb{first}{second}")));
+            }
+        }
+        let choice = best_change(&answers, &valid, &valid, &Vec::new(), Some(w("abbbb")), 1);
+        assert_eq!(choice.guess, w("bbbbb"));
+        assert_eq!(choice.after, 3.0);
+        assert_eq!(choice.before, 4.0);
+    }
 }

@@ -44,6 +44,7 @@ const USAGE: &str = "Usage: wordle_v2 <mode> [--set <wordSet>]? <args>...
 
  orders          : For a set of letter+position, show possible orders. (Uppercase green, lowercase yellow)
  best            : For a strategy tree and in-cluster word, show best choices after the strategy.
+ improve         : Rank replacements and extra guesses by expected turns saved after fixed guesses.
  best_all        : For a set of standard guesses, show the how the best option for each cluster compares to the last guess.
  stats           : For a set of guesses, compute cluster vector, distribution vector (random, ideal, and no-lose-min), average turns, failure rate.
  explain_hybrid  : Show turns for perfect 'hybrid' play (after each guess, when there are 1-2 answers left, guess, otherwise, use next standard)
@@ -99,6 +100,44 @@ fn main() {
     let start = Instant::now();
 
     match mode {
+        "improve" => {
+            const USAGE: &str = "Usage: wordle improve [random-valid|random-answers] [--min <turns>] [--depth <turn>] [--shortlist <count>] <startingGuesses>...";
+            let random_valid = match args.first() {
+                Some(&"random-answers") => { args = &args[1..]; false },
+                Some(&"random-valid") => { args = &args[1..]; true },
+                _ => true,
+            };
+
+            fn usage() -> ! {
+                eprintln!("{USAGE}");
+                eprintln!("--min defaults to 3 total turns saved. --depth is one or two turns past the opening (default one).");
+                eprintln!("--shortlist defaults to 100 candidates above 256 matching words. Use 0 to score all guesses (expensive).");
+                std::process::exit(1);
+            }
+
+            let mut minimum = scrappy::MIN_TOTAL_TURNS_IMPROVEMENT;
+            let mut depth = None;
+            let mut shortlist = 100;
+            while let Some(option) = args.first().filter(|s| s.starts_with("--")) {
+                if args.len() < 2 { usage(); }
+                match *option {
+                    "--min" => minimum = args[1].parse().unwrap_or_else(|_| usage()),
+                    "--depth" => depth = Some(args[1].parse().unwrap_or_else(|_| usage())),
+                    "--shortlist" => shortlist = args[1].parse().unwrap_or_else(|_| usage()),
+                    _ => usage(),
+                }
+                args = &args[2..];
+            }
+
+            let depth = depth.unwrap_or(args.len() + 1);
+            if args.is_empty() || args.len() > 6 || depth < args.len() + 1 || depth > args.len() + 2
+                || !minimum.is_finite() || minimum < 0.0 {
+                usage();
+            }
+            let guesses = read_valid_guesses(args, &_valid, set);
+            println!("{}", scrappy::improve(&guesses, &_answers, &_valid, random_valid, depth, minimum, shortlist));
+        }
+
         "best_all" => {
             // For a set of guesses, show how the last guess compares to the best choices for each cluster.
             let mut guesses = args.iter().map(|s| Word::new(s).unwrap()).collect::<Vec<Word>>();
@@ -289,15 +328,7 @@ fn main() {
                 }
             };
 
-            let mut guesses = Vec::new();
-            for arg in args {
-                let Some(guess) = Word::new(arg).filter(|word| _valid.contains(word)) else {
-                    eprintln!("'{arg}' is not a valid guess in {set}.");
-                    std::process::exit(1);
-                };
-                guesses.push(guess);
-            }
-
+            let guesses = read_valid_guesses(args, &_valid, set);
             let score = rank::score_opening(&_answers, &_valid, &guesses, scoring);
             let count = _answers.len() as f64;
             println!("{guesses:?} ({mode}, {} answers)", _answers.len());
@@ -454,6 +485,19 @@ fn main() {
 
     let duration: f64 = start.elapsed().as_secs_f64();
     eprintln!(" -> {duration:.3} sec");
+}
+
+fn read_valid_guesses(args: &[&str], valid: &Vec<Word>, set: &str) -> Vec<Word> {
+    let mut guesses = Vec::new();
+    for arg in args {
+        let Some(guess) = Word::new(arg).filter(|word| valid.contains(word)) else {
+            eprintln!("'{arg}' is not a valid guess in {set}.");
+            std::process::exit(1);
+        };
+        guesses.push(guess);
+    }
+
+    guesses
 }
 
 fn read_guesses_and_responses(args: &[&str]) -> Vec<String> {

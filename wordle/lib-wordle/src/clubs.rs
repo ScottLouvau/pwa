@@ -311,12 +311,17 @@ impl Clubs<'_> {
     }
 
     pub fn count_random_turns_after_cache(&self, within: BitVectorSlice, next_guess: Word, cache: &mut HashMap<BitVectorSlice, f64>) -> f64 {
-        // One per answer left for next_guess itself being guessed
-        let mut best_turns = within.count() as f64;
+        self.count_random_turns_after_for(within, within, next_guess, cache)
+    }
+
+    /// Reuse the cache across candidate guesses for the same answer mask.
+    pub(crate) fn count_random_turns_after_for(&self, within: BitVectorSlice, mut answers: BitVectorSlice, next_guess: Word, cache: &mut HashMap<BitVectorSlice, f64>) -> f64 {
+        answers.intersect_with(&within);
+        let mut best_turns = answers.count() as f64;
 
         // Plus the remaining turns per sub-cluster
         self.for_each_cluster(within, next_guess, &mut |_, subcluster| {
-            best_turns += self.count_random_turns_cache(subcluster, subcluster, cache);
+            best_turns += self.count_random_turns_cache(subcluster, answers, cache);
         });
 
         best_turns

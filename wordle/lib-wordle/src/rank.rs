@@ -186,7 +186,7 @@ pub fn score_opening(answers: &Vec<Word>, valid: &Vec<Word>, guesses: &Vec<Word>
 }
 
 /// Only answers contribute turns, but every word in the cluster is equally likely to be guessed.
-fn random_turns_for(words: &Vec<Word>, answers: &HashSet<Word>, cache: &mut HashMap<Vec<Word>, f64>) -> f64 {
+pub(crate) fn random_turns_for(words: &Vec<Word>, answers: &HashSet<Word>, cache: &mut HashMap<Vec<Word>, f64>) -> f64 {
     // Different guesses in a large cluster often lead to the same smaller cluster.
     if let Some(turns) = cache.get(words) { return *turns; }
     if words.len() <= BitVectorSlice::CAPACITY {
