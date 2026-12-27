@@ -1,229 +1,375 @@
-use crate::{cluster_vector::ClusterVector, response::{Response, ResponseSet}, word::Word};
-use std::collections::{HashMap, BinaryHeap};
+use crate::{rank::{self, Score, Scoring}, response::{Response, ResponseSet}, word::Word};
+use std::{collections::{HashMap, HashSet}, io, path::Path, sync::{atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed}, mpsc}, thread};
+
+mod checkpoint;
 
 const BEST_COUNT: usize = 20;
 
-struct SearchState<'a> {
-    answers: &'a Vec<Word>,                                     // In: Wordle answers for which to rank the guesses
-    ranker: fn(&HashMap<ResponseSet, Vec<Word>>) -> usize,      // In: Ranking function for guesses; lower is better
-
-    cluster_cutoff: f64,                                        // State: Only call ranking function for guesses creating at least this many distinct clusters of answers
-    cluster_cutoff_ratio: f64,                                  // In: Raise cluster_cutoff to this percentage of the cluster count, if higher, as the search progresses
-    
-    count_ranked: usize,                                        // Out: How many guesses had the ranking function called?
-
-    guesses: Vec<Word>,                                         // State: Current Set of guesses, initial plus current ones being considered
-    responses: Vec<ResponseSet>,                                // State: The ResponseSet for each answer for the guesses so far, to avoid re-computing Response::score
-    used_letters: u32,                                          // State: Bitmask of letters used in the guesses so far
-    count_left: usize,                                          // State: Number of guesses left to add
-    original_count: usize,                                      // In: Number of guesses to find
-
-    best: BinaryHeap<(usize, Vec<Word>, ClusterVector)>,        // Out: Top N guess groups found so far; (score; guesses; cluster vector)
+pub struct Options<'a> {
+    pub scoring: Scoring,
+    pub threads: usize,
+    pub checkpoint: Option<&'a Path>,
+    pub after: Option<Word>,
+    pub cutoff: f64,
+    pub ratio: f64,
 }
 
-/// Search for the best guess(es) for a given set of answers, guess options, and initial guesses, according to a specific ranking function.
-pub fn find_best(
-    answers: &Vec<Word>,
-    valid: &Vec<Word>,
-    initial_guesses: Vec<Word>,
+impl Default for Options<'_> {
+    fn default() -> Self {
+        Options {
+            scoring: Scoring::RandomValid,
+            threads: thread::available_parallelism().map_or(1, |n| n.get()),
+            checkpoint: None,
+            after: None,
+            cutoff: 0.0,
+            ratio: 0.0,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Opening {
+    pub guesses: Vec<Word>,
+    pub score: Score,
+}
+
+#[derive(Default)]
+struct Results {
+    ranked: usize,
+    best: Vec<Opening>,
+}
+
+impl Results {
+    fn add(&mut self, opening: Opening) {
+        let index = self.best.partition_point(|other| {
+            other.score.turns.total_cmp(&opening.score.turns)
+                .then_with(|| opening.score.letters_found.cmp(&other.score.letters_found))
+                .then_with(|| other.guesses.cmp(&opening.guesses)).is_lt()
+        });
+        if index < BEST_COUNT {
+            self.best.insert(index, opening);
+            self.best.truncate(BEST_COUNT);
+        }
+    }
+
+    fn merge(&mut self, other: Results) {
+        self.ranked += other.ranked;
+        for opening in other.best { self.add(opening); }
+    }
+
+    fn limit(&self) -> f64 {
+        if self.best.len() < BEST_COUNT { f64::INFINITY } else { self.best[BEST_COUNT - 1].score.turns }
+    }
+}
+
+struct Work {
+    first: Option<Word>,
+    options: Vec<Word>,
+}
+
+struct Search<'a> {
+    answers: &'a Vec<Word>,
+    answer_set: HashSet<Word>,
+    words: &'a Vec<Word>,
+    initial: &'a Vec<Word>,
     count: usize,
-    ranker: fn(&HashMap<ResponseSet, Vec<Word>>) -> usize,
-    cluster_cutoff: f64,
-    cluster_cutoff_ratio: f64,
-) -> BinaryHeap<(usize, Vec<Word>, ClusterVector)> {
+    scoring: Scoring,
+    cutoff: f64,
+    ratio: f64,
+    limit: AtomicU64,
+}
 
-    // Exclude rare letters and those already guessed
-    let mut used_letters = 0u32;
-    for guess in initial_guesses.iter() {
-        used_letters |= guess.letters_in_word();
-    }
+/// Keep work boundaries independent of the thread count and of completion order.
+fn work_units(valid: &[Word], initial: &[Word], count: usize, options: &Options) -> Vec<Work> {
+    let mut used = 0;
+    for word in initial { used |= word.letters_in_word(); }
+    if initial.len() < 2 { used |= crate::w("vzxqj").letters_in_word(); }
 
-    if initial_guesses.len() < 2 {
-        used_letters |= Word::new("vzxqj").unwrap().letters_in_word();
-    }
+    let distinct = count > 1 || initial.len() <= 2;
+    let candidates: Vec<Word> = valid.iter().copied().filter(|word| {
+        options.after.is_none_or(|after| *word >= after) &&
+            (!distinct || (!word.has_repeat_letters() && used & word.letters_in_word() == 0))
+    }).collect();
 
-    // Build a guess options list
-    let mut options = Vec::new();
-
-    // Remove options with used or repeat letters
-    if count > 1 || initial_guesses.len() <= 2 {
-        for option in valid.iter() {
-            if option.letters_in_word() & used_letters != 0 {
-                continue;
-            }
-            if option.has_repeat_letters() {
-                continue;
-            }
-
-            options.push(*option);
+    let mut work = Vec::new();
+    if count == 1 {
+        // An exact continuation can be expensive even for a single candidate.
+        let size = if options.scoring == Scoring::Predicted { 32 } else { 1 };
+        for chunk in candidates.chunks(size) {
+            work.push(Work { first: None, options: chunk.to_vec() });
         }
     } else {
-        options = valid.clone();
-    }
-
-    // Build containers for a ResponseSet per answer
-    let mut responses = Vec::new();
-    for _ in 0..answers.len() {
-        responses.push(ResponseSet::new());
-    }
-
-    // Add scores for initial guesses
-    for guess in initial_guesses.iter() {
-        for (i, answer) in answers.iter().enumerate() {
-            let response = Response::score(*guess, *answer);
-            responses[i].push(response);
+        for (i, first) in candidates.iter().enumerate() {
+            let letters = first.letters_in_word();
+            let remaining: Vec<Word> = candidates[i+1..].iter().copied()
+                .filter(|w| letters & w.letters_in_word() == 0).collect();
+            if remaining.is_empty() { continue; }
+            if count == 2 && options.scoring == Scoring::RandomValid {
+                for chunk in remaining.chunks(32) {
+                    work.push(Work { first: Some(*first), options: chunk.to_vec() });
+                }
+            } else {
+                work.push(Work { first: Some(*first), options: remaining });
+            }
         }
     }
+    work
+}
 
-    println!("Finding best {} guesses after {:?} having at least {:.0} clusters within {} / {} words with distinct letters...", count, initial_guesses, cluster_cutoff, options.len(), valid.len());
+pub fn find_best(answers: &Vec<Word>, valid: &Vec<Word>, initial: &Vec<Word>, count: usize, options: &Options) -> io::Result<Vec<Opening>> {
+    if count == 0 || count > 6 || initial.len() + count > 6 || options.threads == 0 ||
+        !options.cutoff.is_finite() || options.cutoff < 0.0 || !(0.0..=1.0).contains(&options.ratio) {
+        return Err(io::Error::other("Expected 1-6 total guesses, positive threads, nonnegative cutoff and ratio in 0..=1."));
+    }
 
-    // Build the state to search
-    let mut state = SearchState {
-        answers: answers,
-        ranker: ranker,
+    let work = work_units(valid, initial, count, options);
+    let mut results = Results::default();
+    let mut done = vec![false; work.len()];
+    let mut file = match options.checkpoint {
+        Some(path) => Some(checkpoint::open(path, answers, valid, initial, count, options, &mut done, &mut results)?),
+        None => None,
+    };
+    let mut pending: Vec<usize> = (0..work.len()).filter(|i| !done[*i]).collect();
+    let mut completed = work.len() - pending.len();
+    let threads = options.threads.min(pending.len());
+    eprintln!("Finding {count} after {initial:?} ({:?}). {completed}/{} units complete, {threads} threads.", options.scoring, work.len());
+    if pending.is_empty() { return Ok(results.best); }
 
-        cluster_cutoff: cluster_cutoff,
-        cluster_cutoff_ratio: cluster_cutoff_ratio,
-        count_ranked: 0,
+    let mut cutoff = options.cutoff;
+    // With one word left, a cheap answer-only pass can put promising guesses first
+    // and establish a single ratio cutoff before the expensive parallel scoring.
+    if count == 1 && (options.ratio > 0.0 || options.scoring == Scoring::RandomValid) {
+        let prefix = prefix_responses(answers, initial);
+        let mut sizes = HashMap::new();
+        let mut counts = vec![0; work.len()];
+        for (id, unit) in work.iter().enumerate() {
+            if done[id] && options.ratio == 0.0 { continue; }
+            for guess in &unit.options {
+                let count = count_clusters(&prefix, answers.len(), *guess, &mut sizes);
+                counts[id] = counts[id].max(count);
+                cutoff = cutoff.max(count as f64 * options.ratio);
+            }
+        }
+        pending.sort_by_key(|id| std::cmp::Reverse(counts[*id]));
+    }
+    if cutoff > 0.0 || options.ratio > 0.0 {
+        eprintln!("Heuristic cluster cutoff {cutoff:.2}, ratio {}.", options.ratio);
+    }
 
-        guesses: initial_guesses,
-        responses: responses,
-        used_letters: used_letters,
-        count_left: count,
-        original_count: count,
-
-        best: BinaryHeap::new(),
+    let search = Search {
+        answers, answer_set: answers.iter().copied().collect(),
+        words: if options.scoring == Scoring::RandomValid { valid } else { answers },
+        initial, count, scoring: options.scoring, cutoff, ratio: options.ratio, limit: AtomicU64::new(results.limit().to_bits()),
     };
 
-    // Look recursively for the remaining guesses
-    find_best_recurse(&mut state, &options);
-
-    println!("Done. {} combinations scored.", state.count_ranked);
-    state.best
+    // Only the coordinator updates the global winners and writes complete units.
+    let next = AtomicUsize::new(0);
+    thread::scope(|scope| -> io::Result<()> {
+        let (send, receive) = mpsc::sync_channel(threads);
+        for _ in 0..threads {
+            let send = send.clone();
+            let (next, pending, search, work) = (&next, &pending, &search, &work);
+            scope.spawn(move || {
+                let mut cache = HashMap::new();
+                while let Some(&id) = pending.get(next.fetch_add(1, Relaxed)) {
+                    let unit = search.run(&work[id], &mut cache);
+                    if send.send((id, unit)).is_err() { break; }
+                }
+            });
+        }
+        drop(send);
+        for (id, unit) in receive {
+            if let Some(file) = &mut file { checkpoint::append(file, id, &unit)?; }
+            results.merge(unit);
+            search.limit.store(results.limit().to_bits(), Relaxed);
+            completed += 1;
+            if completed % (work.len() / 100).max(1) == 0 || completed == work.len() {
+                eprintln!("{completed}/{} units, {} scored.", work.len(), results.ranked);
+            }
+        }
+        Ok(())
+    })?;
+    Ok(results.best)
 }
 
-fn find_best_recurse(state: &mut SearchState, guess_options: &Vec<Word>) {
-    if state.count_left <= 1 {
-        let mut cluster_sizes = HashMap::new();
-        let mut clusters = HashMap::new();
-        let mut cv = ClusterVector::new(Vec::new());
+fn prefix_responses(words: &[Word], guesses: &[Word]) -> Vec<(Word, ResponseSet)> {
+    words.iter().filter(|w| !guesses.contains(w)).map(|w| {
+        let mut key = ResponseSet::new();
+        for guess in guesses { key.push(Response::score(*guess, *w)); }
+        (*w, key)
+    }).collect()
+}
 
-        for (_i, guess) in guess_options.iter().enumerate() {
-            state.guesses.push(*guess);
-
-            // Score guess against answers and determine how many distinct clusters there are
-            cluster_sizes.clear();
-            for (i, answer) in state.answers.iter().enumerate() {
-                let responses = &mut state.responses[i];
-                let response = Response::score(*guess, *answer);
-                responses.push(response);
-
-                *cluster_sizes.entry(*responses).or_insert(0usize) += 1;
-            }
-
-            // If the number of clusters is high enough, ...
-            let cluster_count = cluster_sizes.len() as f64;
-            if cluster_count >= state.cluster_cutoff {
-                // Increase the cutoff, if this count is high enough
-                let new_cutoff = cluster_count * state.cluster_cutoff_ratio;
-                if new_cutoff > state.cluster_cutoff {
-                    state.cluster_cutoff = new_cutoff;
-                    println!("  CUTOFF -> {:.0}  ({:.0} x {:.2})", new_cutoff, cluster_count, state.cluster_cutoff_ratio);
-                }
-
-                // Build a map of the answers themselves
-                clusters.clear();
-                for (i, answer) in state.answers.iter().enumerate() {
-                    let responses = &mut state.responses[i];
-                    (*clusters.entry(*responses).or_insert(Vec::new())).push(*answer);
-                }
-
-                // Score the specific clusters
-                state.count_ranked += 1;
-                let score = (state.ranker)(&clusters);
-
-                // If this ties or beats the current best, track it
-                cv.clear();
-                cv.add_map(&clusters);
-
-                if state.best.len() < BEST_COUNT || state.best.peek().unwrap().0 > score {
-                    if state.best.len() >= BEST_COUNT { state.best.pop(); }
-
-                    println!("{}: {:?} {}", score, state.guesses, cv.to_string());
-                    state.best.push((score, state.guesses.clone(), cv.clone()));
-                }
-            }
-
-            state.guesses.pop();
-            for response in state.responses.iter_mut() {
-                response.pop();
-            }
+fn count_clusters(prefix: &[(Word, ResponseSet)], answer_count: usize, guess: Word, sizes: &mut HashMap<ResponseSet, usize>) -> usize {
+    // Include solved games in the historical cluster cutoff, but exclude them from continuation costs.
+    let mut solved = answer_count - prefix.len();
+    sizes.clear();
+    for &(answer, mut key) in prefix {
+        if answer == guess {
+            solved += 1;
+            continue;
         }
-    } else {
-        let letters_before = state.used_letters;
-        state.count_left -= 1;
-
-        let mut inner_options = Vec::new();
-
-        for (i, guess) in guess_options.iter().enumerate() {
-            // Score this guess against all answers
-            for (j, answer) in state.answers.iter().enumerate() {
-                let response = Response::score(*guess, *answer);
-                state.responses[j].push(response);
-            }
-
-            state.guesses.push(*guess);
-            state.used_letters = letters_before | guess.letters_in_word();
-
-            // Filter remaining guess options
-            inner_options.clear();
-            for other in guess_options[i+1..].iter() {
-                let used_letters = other.letters_in_word();
-                if used_letters & state.used_letters != 0 { continue; }
-
-                inner_options.push(*other);
-            }
-
-            // Recurse to consider remaining options
-            find_best_recurse(state, &inner_options);
-
-            state.guesses.pop();
-            for response in state.responses.iter_mut() {
-                response.pop();
-            }
-
-            // Print progress and arguments to resume search here
-            if state.count_left == state.original_count - 1 && i % 10 == 0 {
-                println!(" --after {guess}  --cutoff {:.0}", state.cluster_cutoff);
-            }
-        }
-
-        state.used_letters = letters_before;
-        state.count_left += 1;
+        key.push(Response::score(guess, answer));
+        *sizes.entry(key).or_insert(0) += 1;
     }
+    sizes.len() + solved
 }
 
-pub fn score_cluster_count(cv: &Vec<usize>) -> usize {
-    2500 - cv.iter().sum::<usize>()
+impl Search<'_> {
+    fn run(&self, unit: &Work, cache: &mut HashMap<Vec<Word>, f64>) -> Results {
+        let mut guesses = self.initial.clone();
+        guesses.extend(unit.first);
+        let mut results = Results::default();
+        let mut cutoff = self.cutoff;
+        self.recurse(&mut guesses, &unit.options, &mut cutoff, cache, &mut results);
+        results
+    }
+
+    fn recurse(&self, guesses: &mut Vec<Word>, candidates: &[Word], cutoff: &mut f64,
+        cache: &mut HashMap<Vec<Word>, f64>, results: &mut Results) {
+        if guesses.len() + 1 < self.initial.len() + self.count {
+            let mut remaining = Vec::new();
+            for (i, guess) in candidates.iter().enumerate() {
+                let letters = guess.letters_in_word();
+                remaining.clear();
+                remaining.extend(candidates[i+1..].iter().copied().filter(|w| letters & w.letters_in_word() == 0));
+                if remaining.is_empty() { continue; }
+                guesses.push(*guess);
+                self.recurse(guesses, &remaining, cutoff, cache, results);
+                guesses.pop();
+            }
+            return;
+        }
+
+        // Reuse prefix responses across the final choices. All-green games end immediately.
+        let answers = prefix_responses(self.answers, guesses);
+        let mut words = None;
+        let mut sizes = HashMap::new();
+        let mut clusters = HashMap::new();
+        for guess in candidates {
+            let count = count_clusters(&answers, self.answers.len(), *guess, &mut sizes) as f64;
+            if count < *cutoff { continue; }
+            *cutoff = cutoff.max(count * self.ratio);
+
+            // Order only the new words. Their response partition is independent of order,
+            // but playing possible answers first saves turns on early wins.
+            let mut opening = guesses.clone();
+            opening.push(*guess);
+            opening[self.initial.len()..].sort_unstable_by_key(|w| (!self.answer_set.contains(w), *w));
+            let mut score = rank::score_fixed(self.answers, &opening);
+            let limit = f64::from_bits(self.limit.load(Relaxed)).min(results.limit());
+            if self.scoring == Scoring::Predicted {
+                score.turns += crate::cluster_vector::ClusterVector::from_counts(&sizes).total_turns_predicted() as f64;
+            } else {
+                clusters.clear();
+                for &(word, mut key) in words.get_or_insert_with(|| prefix_responses(self.words, guesses)).iter() {
+                    if word == *guess { continue; }
+                    key.push(Response::score(*guess, word));
+                    if let Some(&count) = sizes.get(&key) {
+                        clusters.entry(key).or_insert_with(|| (count, Vec::new())).1.push(word);
+                    }
+                }
+                let remaining = clusters.drain().map(|(_, cluster)| cluster).collect();
+                let Some(turns) = rank::score_remaining(remaining, &self.answer_set, limit - score.turns, cache) else { continue; };
+                score.turns += turns;
+            }
+            results.ranked += 1;
+            if score.turns <= limit { results.add(Opening { guesses: opening, score }); }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-    use crate::{word::Word, rank};
+    use super::*;
+    use crate::{w, wv};
+    use std::fs;
 
     #[test]
     fn search_scoring() {
         let answers = Word::parse_file(Path::new("../data/2315/answers.txt"));
-        let guesses = vec![w("clint"), w("parse"), w("soare"), w("primy")];
-
-        let results = super::find_best(&answers, &guesses, Vec::new(), 2, rank::total_turns_random_map, 0.0, 0.0);
-        let best = results.iter().last().unwrap();
-        assert_eq!(best.0, 3922);
-        assert_eq!(best.1, vec![w("clint"), w("parse")]);
+        let guesses = wv("clint, parse, soare, primy");
+        let options = Options { scoring: Scoring::RandomAnswers, ..Options::default() };
+        let best = find_best(&answers, &guesses, &Vec::new(), 2, &options).unwrap();
+        assert_eq!(best[0].guesses, wv("parse, clint"));
+        // The old 3922 included a spurious singleton for PARSE. Winning on turn one
+        // removes both that continuation and the second fixed guess for that game.
+        assert_eq!(best[0].score.turns as usize, 3922 + 2 * answers.len() - 2);
+        assert_eq!(best[0].score, rank::score_opening(&answers, &guesses, &best[0].guesses, options.scoring));
     }
 
-    fn w(text: &str) -> Word {
-        Word::new(text).unwrap()
+    #[test]
+    fn disjoint_words_and_fixed_prefix() {
+        let answers = wv("dumpy, crust, purse");
+        let valid = wv("clint, soare, dumpy, crust, purse, curst");
+        let results = find_best(&answers, &valid, &Vec::new(), 3, &Options::default()).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].guesses, wv("dumpy, clint, soare"));
+        assert_eq!(results[0].score, rank::score_opening(&answers, &valid, &results[0].guesses, Scoring::RandomValid));
+        let results = find_best(&answers, &valid, &wv("clint"), 2, &Options::default()).unwrap();
+        assert_eq!(results[0].guesses, wv("clint, dumpy, soare"));
+    }
+
+    #[test]
+    fn after_only_filters_candidates() {
+        let answers = wv("crust");
+        let valid = wv("clint, crust, curst, soare");
+        let options = Options { after: Some(w("soare")), ..Options::default() };
+        let best = find_best(&answers, &valid, &wv("clint"), 1, &options).unwrap();
+        assert_eq!(best.len(), 1);
+        assert_eq!(best[0].score.turns, 3.5);
+    }
+
+    #[test]
+    fn compare_with_exhaustive_scoring() {
+        let valid = wv("clint, soare, dumpy, bight, dight, digit, dixit, fight, fixit, hight, immit, kight, might, pight, pipit, qubit, tight, wight, zizit, timid, tumid, fowth, crust, curst, roast, stork, sorts, roost, torus, roots");
+        let answers = wv("digit, fight, might, tight, wight, crust, roast, roost, stork");
+        let initial = wv("clint, soare, dumpy");
+        for scoring in [Scoring::Predicted, Scoring::RandomAnswers, Scoring::RandomValid] {
+            let mut expected = Vec::new();
+            for guess in &valid {
+                let mut guesses = initial.clone();
+                guesses.push(*guess);
+                let score = rank::score_opening(&answers, &valid, &guesses, scoring);
+                expected.push(Opening { guesses, score });
+            }
+            expected.sort_by(|l, r| l.score.turns.total_cmp(&r.score.turns)
+                .then_with(|| r.score.letters_found.cmp(&l.score.letters_found))
+                .then_with(|| l.guesses.cmp(&r.guesses)));
+            expected.truncate(BEST_COUNT);
+            for threads in [1, 4] {
+                let options = Options { scoring, threads, ..Options::default() };
+                assert_eq!(find_best(&answers, &valid, &initial, 1, &options).unwrap(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn interrupted_checkpoint() {
+        let path = std::env::temp_dir().join(format!("wordle-{}-{}.search", std::process::id(), rand::random::<u64>()));
+        let answers = wv("digit, fight, might, tight, wight");
+        let valid = wv("clint, soare, digit, fight, might, tight, wight, parse, pares, spare, proud, dodge, rased, purer");
+        let initial = wv("clint");
+        let mut options = Options { threads: 3, checkpoint: Some(&path), ..Options::default() };
+        let expected = find_best(&answers, &valid, &initial, 1, &options).unwrap();
+        let complete = fs::read_to_string(&path).unwrap();
+        assert!(complete.lines().count() > 3);
+        // Retain a non-contiguous subset of the records and interrupt the last write.
+        let mut partial = String::new();
+        for line in complete.lines().step_by(2) {
+            partial += line;
+            partial.push('\n');
+        }
+        fs::write(&path, partial.clone() + "2 1 3.").unwrap();
+        options.threads = 1;
+        assert_eq!(find_best(&answers, &valid, &initial, 1, &options).unwrap(), expected);
+        let resumed = fs::read_to_string(&path).unwrap();
+        assert!(resumed.starts_with(&partial));
+        assert_eq!(resumed.lines().count(), complete.lines().count());
+        assert_eq!(find_best(&answers, &valid, &initial, 1, &options).unwrap(), expected);
+        options.scoring = Scoring::Predicted;
+        assert!(find_best(&answers, &valid, &initial, 1, &options).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), resumed);
+        fs::remove_file(path).unwrap();
     }
 }

@@ -49,7 +49,7 @@ const USAGE: &str = "Usage: wordle_v2 <mode> [--set <wordSet>]? <args>...
  stats           : For a set of guesses, compute cluster vector, distribution vector (random, ideal, and no-lose-min), average turns, failure rate.
  explain_hybrid  : Show turns for perfect 'hybrid' play (after each guess, when there are 1-2 answers left, guess, otherwise, use next standard)
  
- search          : Find the best starting words after specific starting guesses by considering all possible guesses and scoring them. (expensive)
+ search          : Rank starting guesses in parallel, optionally resuming from a checkpoint. Run search for options.
 
  score           : Score fixed guesses and then a particular pattern. Report total and average turns.
  score_answers   : Score answers by 'difficulty' (the sum of cluster size containing this answer across every possible guess)
@@ -318,15 +318,10 @@ fn main() {
             let mode = args[0];
             args = &args[1..];
 
-            let scoring = match mode {
-                "random-valid" => rank::Scoring::RandomValid,
-                "random-answers" => rank::Scoring::RandomAnswers,
-                "predicted" => rank::Scoring::Predicted,
-                _ => {
-                    eprintln!("Unknown scoring mode '{mode}'. Choose random-valid, random-answers or predicted.");
-                    std::process::exit(1);
-                }
-            };
+            let scoring = parse_scoring(mode).unwrap_or_else(|| {
+                eprintln!("Unknown scoring mode '{mode}'. Choose random-valid, random-answers or predicted.");
+                std::process::exit(1);
+            });
 
             let guesses = read_valid_guesses(args, &_valid, set);
             let score = rank::score_opening(&_answers, &_valid, &guesses, scoring);
@@ -337,57 +332,46 @@ fn main() {
         }
 
         "search" => {
-            if args.len() < 1 {
-                println!("Usage: wordle_v2 search [--after <after_word>]? [--cutoff <cutoff>]? [--ratio <cutoff_ratio>]? <count_to_find> <starting_guesses>...");
-                return;
+            fn usage() -> ! {
+                eprintln!("Usage: wordle search [random-valid|random-answers|predicted] [--threads N] [--checkpoint PATH] [--after WORD] [--cutoff N] [--ratio R] <count> <startingGuesses>...");
+                eprintln!("Defaults to random-valid and available CPUs. Repeat the command to resume a checkpoint.");
+                eprintln!("--after is inclusive. --cutoff and --ratio (0-1, per unit for multi-word searches) are heuristic and can miss winners.");
+                std::process::exit(1);
             }
 
-            let mut cutoff = 0.0;
-            let mut cutoff_ratio = 0.0;
-
-            while let Some(first) = args.first() {
-                match *first {
-                    "--cutoff" => {
-                        cutoff = args[1].parse::<f64>().unwrap();
-                        args = &args[2..];
-                    },
-                    "--ratio" => {
-                        cutoff_ratio = args[1].parse::<f64>().unwrap();
-                        args = &args[2..];
-                    },
-                    "--after" => {
-                        let word = Word::new(args[1]).unwrap();
-                        let index = _valid.iter().position(|w| *w >= word).unwrap();
-                        _valid = _valid[index..].to_vec();
-                        args = &args[2..];
-                    },
-                    _ => break,
+            let mut options = search::Options::default();
+            if let Some(scoring) = args.first().and_then(|mode| parse_scoring(mode)) {
+                options.scoring = scoring;
+                args = &args[1..];
+            }
+            while let Some(option) = args.first().filter(|s| s.starts_with("--")) {
+                if args.len() < 2 { usage(); }
+                match *option {
+                    "--threads" => options.threads = args[1].parse().unwrap_or_else(|_| usage()),
+                    "--checkpoint" => options.checkpoint = Some(Path::new(args[1])),
+                    "--cutoff" => options.cutoff = args[1].parse().unwrap_or_else(|_| usage()),
+                    "--ratio" => options.ratio = args[1].parse().unwrap_or_else(|_| usage()),
+                    "--after" => options.after = Some(Word::new(args[1]).unwrap_or_else(|| usage())),
+                    _ => usage(),
                 }
+                args = &args[2..];
             }
+            let count = args.first().and_then(|s| s.parse().ok()).unwrap_or_else(|| usage());
+            let initial = read_valid_guesses(&args[1..], &_valid, set);
+            let best = search::find_best(&_answers, &_valid, &initial, count, &options).unwrap_or_else(|error| {
+                eprintln!("Search failed: {error}");
+                std::process::exit(1);
+            });
 
-            let count_left = args.first().unwrap().parse::<usize>().unwrap();
-            let initial_guesses = args[1..].iter().map(|s| Word::new(s).unwrap()).collect::<Vec<Word>>();
-
-            let mut best = search::find_best(
-                &_answers, 
-                &_valid, 
-                initial_guesses,
-                count_left,
-                //score::total_turn_two_savings 
-                //score::total_turns_savings
-                //search::score_cluster_count
-                //score::total_turns_ideal_map
-                //score::total_turns_pessimistic_map
-                rank::total_turns_predicted_map,
-                //rank::total_turns_random_map,
-                cutoff,
-                cutoff_ratio
-            );
-
-            println!();
-            println!("Top {} (last is best):", best.len());
-            while let Some((score, guesses, cv)) = best.pop() {
-                println!("{}: {:?} {}", score, guesses, cv.to_string());
+            println!("Top {} (best first):", best.len());
+            for opening in best {
+                let mut clusters = std::collections::HashMap::new();
+                let remaining = _answers.iter().copied().filter(|w| !opening.guesses.contains(w)).collect();
+                rank::split_all(&remaining, &opening.guesses, response::ResponseSet::new(), &mut clusters);
+                let cv = cluster_vector::ClusterVector::from_map(&clusters);
+                let score = opening.score;
+                println!("{:.4} turns ({:.5} avg), {} letters: {:?} {cv}", score.turns, score.turns / _answers.len() as f64,
+                    score.letters_found, opening.guesses);
             }
         }
 
@@ -485,6 +469,15 @@ fn main() {
 
     let duration: f64 = start.elapsed().as_secs_f64();
     eprintln!(" -> {duration:.3} sec");
+}
+
+fn parse_scoring(mode: &str) -> Option<rank::Scoring> {
+    match mode {
+        "random-valid" => Some(rank::Scoring::RandomValid),
+        "random-answers" => Some(rank::Scoring::RandomAnswers),
+        "predicted" => Some(rank::Scoring::Predicted),
+        _ => None,
+    }
 }
 
 fn read_valid_guesses(args: &[&str], valid: &Vec<Word>, set: &str) -> Vec<Word> {

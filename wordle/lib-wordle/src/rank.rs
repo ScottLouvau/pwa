@@ -128,13 +128,14 @@ pub fn total_turns_ideal_map<T>(map: &HashMap<T, Vec<Word>>) -> usize {
     ClusterVector::from_map(map).total_turns_ideal()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scoring {
     Predicted,
     RandomAnswers,
     RandomValid,
 }
 
+#[derive(Clone, Debug, PartialEq)]
 pub struct Score {
     pub turns: f64,
     pub letters_found: usize,
@@ -143,18 +144,7 @@ pub struct Score {
 /// Play the fixed guesses until solved, then score the random continuation.
 /// Count each distinct answer letter revealed during the opening once per game.
 pub fn score_opening(answers: &Vec<Word>, valid: &Vec<Word>, guesses: &Vec<Word>, scoring: Scoring) -> Score {
-    let mut score = Score { turns: 0.0, letters_found: 0 };
-    let mut letters = 0;
-    for guess in guesses {
-        letters |= guess.letters_in_word();
-    }
-
-    for answer in answers {
-        let turns = guesses.iter().position(|g| g == answer).map_or(guesses.len(), |i| i + 1);
-        score.turns += turns as f64;
-        score.letters_found += (letters & answer.letters_in_word()).count_ones() as usize;
-    }
-
+    let mut score = score_fixed(answers, guesses);
     // split omits wins, including valid guesses that aren't answers.
     let words = if scoring == Scoring::RandomValid { valid } else { answers };
     let mut clusters = vec![words.clone()];
@@ -175,14 +165,52 @@ pub fn score_opening(answers: &Vec<Word>, valid: &Vec<Word>, guesses: &Vec<Word>
         }
         score.turns += cv.total_turns_predicted() as f64;
     } else {
-        let answers = answers.iter().copied().collect();
-        for cluster in clusters {
-            // Opening clusters are disjoint, so their cached subsets can't overlap.
-            score.turns += random_turns_for(&cluster, &answers, &mut HashMap::new());
-        }
+        let answers: HashSet<Word> = answers.iter().copied().collect();
+        let remaining = clusters.into_iter().map(|words| {
+            let count = words.iter().filter(|w| answers.contains(*w)).count();
+            (count, words)
+        }).collect();
+        score.turns += score_remaining(remaining, &answers, f64::INFINITY, &mut HashMap::new()).unwrap();
     }
 
     score
+}
+
+pub(crate) fn score_fixed(answers: &[Word], guesses: &[Word]) -> Score {
+    let mut score = Score { turns: 0.0, letters_found: 0 };
+    let mut letters = 0;
+    for guess in guesses {
+        letters |= guess.letters_in_word();
+    }
+
+    for answer in answers {
+        let turns = guesses.iter().position(|g| g == answer).map_or(guesses.len(), |i| i + 1);
+        score.turns += turns as f64;
+        score.letters_found += (letters & answer.letters_in_word()).count_ones() as usize;
+    }
+
+    score
+}
+
+/// Given (answer count, matching words) for each unsolved situation, stop as soon
+/// as even the best possible continuation would miss the current top scores.
+pub(crate) fn score_remaining(mut clusters: Vec<(usize, Vec<Word>)>, answers: &HashSet<Word>, limit: f64,
+    cache: &mut HashMap<Vec<Word>, f64>) -> Option<f64> {
+    clusters.retain(|(count, _)| *count > 0);
+    // Finish cheap clusters first. A stable order also makes floating-point sums reproducible.
+    clusters.sort_unstable_by_key(|(_, words)| (words.len(), words[0]));
+
+    // Each answer takes one turn, plus at least one more unless guessed immediately.
+    // This bound is exact for one or two matching words.
+    let minimum = |count: usize, size: usize| count as f64 * (2.0 - 1.0 / size as f64);
+    let mut turns = clusters.iter().map(|(count, words)| minimum(*count, words.len())).sum::<f64>();
+    for (count, words) in clusters {
+        if turns > limit + 1e-7 { return None; }
+        if words.len() <= 2 { continue; }
+        turns += random_turns_for(&words, answers, cache) - minimum(count, words.len());
+        if cache.len() > 50000 { cache.clear(); }
+    }
+    Some(turns)
 }
 
 /// Only answers contribute turns, but every word in the cluster is equally likely to be guessed.
@@ -210,7 +238,9 @@ pub(crate) fn random_turns_for(words: &Vec<Word>, answers: &HashSet<Word>, cache
     let mut total = 0.0;
     for guess in words {
         split(words, *guess, &mut map);
-        for cluster in map.values() {
+        let mut children = map.values().collect::<Vec<_>>();
+        children.sort_unstable_by_key(|words| words[0]);
+        for cluster in children {
             total += random_turns_for(cluster, answers, cache);
         }
     }
