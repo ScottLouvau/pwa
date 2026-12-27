@@ -39,7 +39,7 @@
                 }
             },
             "_args": ["simulate", "2", "../data/v13.txt", "--total"],
-            "args": ["expected", "../data/v13.txt"],
+            "args": ["assess", "../data/v13.txt", "clint", "soare", "sappy"],
             "cwd": "${workspaceFolder}/bin-wordle"
         },
         {

@@ -263,7 +263,7 @@ pub fn assess_and_simulate(guesses: Option<&str>, valid: &Vec<Word>, answers: &V
 ///     - Next move (if in cluster) marked with '>'.
 /// 
 ///  - Empty line between in-cluster options and any others shown.
-///  - Show best out-of-cluster guess if no in-cluster choices were optimal.
+///  - Show up to five optimal out-of-cluster guesses, most letters found first.
 ///  - Show next standard guess marked with 's'.
 ///  - Show actual next guess marked with '>'.
 pub fn assess(answer: Word, guesses: Vec<Word>, valid: &Vec<Word>, mut answers_left: Vec<Word>, player: &mut TreePlayer) -> String {
@@ -316,25 +316,15 @@ pub fn assess(answer: Word, guesses: Vec<Word>, valid: &Vec<Word>, mut answers_l
                 // (An ideal in-cluster guess will have a "turns left" under 1.0; zero when it's the answer and one for everything else.)
                 // (An ideal out-of-cluster guess has a best turns left of 1.0, so if the in-cluster best is one, out-of-cluster won't be better.)
                 if best_score >= 1.0 {
-                    // Find one tie for best valid word.
-                    // let (score, choice, cv) = best(valid, &answers_left);
-                    // if score < best_score {
-                    //     if need_newline { need_newline = false; result += "\n"; }
-                    //     result += &format!("{:>5} {}  {:.2}  {}\n", "x", choice, (turns as f64) + 1.0 + score, &cv.to_string());
-                    // }
+                    // Prefer guesses that find more letters among ties for best turns.
+                    let mut valid_scored = rank_all_cluster(valid, &answers_left);
+                    let best_valid_score = valid_scored.last().map_or(best_score, |option| option.0.min(best_score));
+                    valid_scored.retain(|option| option.0 == best_valid_score && !answers_left.contains(&option.1));
+                    valid_scored.sort_by_cached_key(|option| {
+                        answers_left.iter().map(|answer| Response::score(option.1, *answer).known_count()).sum::<u8>()
+                    });
 
-                    // Show all ties for best valid word
-                    let valid_scored = rank_all_cluster(valid, &answers_left);
-                    let mut best_valid_score = None;
-
-                    for option in valid_scored.iter().rev() {
-                        if let Some(score) = best_valid_score {
-                            if option.0 - score > 0.01 { break; }
-                        } else {
-                            best_valid_score = Some(option.0);
-                            if option.0 > best_score { break; }
-                        }
-
+                    for option in valid_scored.iter().rev().take(5) {
                         if need_newline { need_newline = false; result += "\n"; }
                         result += &format!("{:>5} {}  {:.2}  {}\n", "x", option.1, (turns as f64) + 1.0 + option.0, &option.2.to_string());
                     }
@@ -496,6 +486,13 @@ mod tests {
 
 4) yyyyy: 🟩🟩🟩🟩🟩 -> 1
 ");
+
+        // Show only the five best out-of-cluster ties, most letters found first.
+        let answers = vec![w("squad"), w("sappy"), w("sassy"), w("savvy")];
+        let valid = vec![w("spays"), w("waspy"), w("vasty"), w("paysd"), w("paspy"), w("wispy"), w("sappy")];
+        result = super::assess(w("sappy"), vec![w("soare"), w("sappy")], &valid, answers, &mut player);
+        let options = result.lines().filter_map(|line| line.strip_prefix("    x ")).map(|line| &line[..5]).collect::<Vec<_>>();
+        assert_eq!(options, vec!["paspy", "paysd", "spays", "vasty", "waspy"]);
 
     }
 
