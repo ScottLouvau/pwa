@@ -5,10 +5,12 @@ edition = "2021"
 include = ["../data/"]
 
 [dependencies]
-assert_float_eq = "1.1.3"
 num-format = "0.4.4"
 getrandom = "0.2.15"
 rand = "0.8.5"
+
+[dev-dependencies]
+assert_float_eq = "1.1.3"
 
 [profile.release]
 debug = true          # Include debug symbols to map to source code when profiling

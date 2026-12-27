@@ -315,7 +315,7 @@ pub fn assess(answer: Word, guesses: Vec<Word>, valid: &Vec<Word>, mut answers_l
                 // If no in-cluster guess is ideal, also show the best possible guess from all valid words
                 // (An ideal in-cluster guess will have a "turns left" under 1.0; zero when it's the answer and one for everything else.)
                 // (An ideal out-of-cluster guess has a best turns left of 1.0, so if the in-cluster best is one, out-of-cluster won't be better.)
-                if best_score > 1.0 {
+                if best_score >= 1.0 {
                     // Find one tie for best valid word.
                     // let (score, choice, cv) = best(valid, &answers_left);
                     // if score < best_score {
@@ -332,7 +332,7 @@ pub fn assess(answer: Word, guesses: Vec<Word>, valid: &Vec<Word>, mut answers_l
                             if option.0 - score > 0.01 { break; }
                         } else {
                             best_valid_score = Some(option.0);
-                            if option.0 >= best_score { break; }
+                            if option.0 > best_score { break; }
                         }
 
                         if need_newline { need_newline = false; result += "\n"; }

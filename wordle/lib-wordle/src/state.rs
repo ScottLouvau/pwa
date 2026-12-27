@@ -233,18 +233,18 @@ impl State<'_> {
                     let cv = ClusterVector::from_map(&map);
 
                     best = (*turns as usize, *choice, cv);
-                } else {
-                    // Otherwise, if no in-cluster guess was ideal, look for out-of-cluster options
-                    if best.0 > answers.len() - 1 {
-                        let inner = State::new(&answers, &self._valid);
-                        let all_options = inner.best_next(ClusterVector::total_turns_pessimistic);
-                        let all_best = all_options.iter().min_by(|l, r| l.0.cmp(&r.0)).unwrap();
+                }
+                
+                // Otherwise, if no in-cluster guess was ideal, look for out-of-cluster options
+                if best.0 >= answers.len() - 1 {
+                    let inner = State::new(&answers, &self._valid);
+                    let all_options = inner.best_next(ClusterVector::total_turns_pessimistic);
+                    let all_best = all_options.iter().min_by(|l, r| l.0.cmp(&r.0)).unwrap();
 
-                        // If there was a better out-of-cluster guess, identify it
-                        if all_best.0 < best.0 {
-                            best = all_best.clone();
-                            //strategy.push((responses.clone(), best.1.clone(), best.2.clone()));
-                        }
+                    // If there was a better out-of-cluster guess, identify it
+                    if all_best.0 < best.0 {
+                        best = all_best.clone();
+                        //strategy.push((responses.clone(), best.1.clone(), best.2.clone()));
                     }
                 }
 
