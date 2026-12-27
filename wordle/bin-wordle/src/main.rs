@@ -44,7 +44,7 @@ const USAGE: &str = "Usage: wordle_v2 <mode> [--set <wordSet>]? <args>...
 
  orders          : For a set of letter+position, show possible orders. (Uppercase green, lowercase yellow)
  best            : For a strategy tree and in-cluster word, show best choices after the strategy.
- improve         : Rank replacements and extra guesses by expected turns saved after fixed guesses.
+ improve         : Rank changes or optimize openings and strategy files under a rule budget. Run improve for options.
  best_all        : For a set of standard guesses, show the how the best option for each cluster compares to the last guess.
  stats           : For a set of guesses, compute cluster vector, distribution vector (random, ideal, and no-lose-min), average turns, failure rate.
  explain_hybrid  : Show turns for perfect 'hybrid' play (after each guess, when there are 1-2 answers left, guess, otherwise, use next standard)
@@ -101,7 +101,7 @@ fn main() {
 
     match mode {
         "improve" => {
-            const USAGE: &str = "Usage: wordle improve [random-valid|random-answers] [--min <turns>] [--depth <turn>] [--shortlist <count>] <startingGuesses>...";
+            const USAGE: &str = "Usage: wordle improve [random-valid|random-answers] [--min <turns>] [--depth <turn>] [--shortlist <count>] [--budget N] [--output FILE] <startingGuesses>... | --strategy FILE | --finalists FILE";
             let random_valid = match args.first() {
                 Some(&"random-answers") => { args = &args[1..]; false },
                 Some(&"random-valid") => { args = &args[1..]; true },
@@ -110,18 +110,28 @@ fn main() {
 
             fn usage() -> ! {
                 eprintln!("{USAGE}");
-                eprintln!("--min defaults to 3 total turns saved. --depth is one or two turns past the opening (default one).");
+                eprintln!("--budget limits total exceptions. --strategy reads a tree, --finalists reads search output. Both default to 100 rules.");
+                eprintln!("--output saves the winning tree to a new file. Budget mode considers all positive savings and defaults to two turns past the opening.");
+                eprintln!("Without a budget, --min defaults to 3 turns saved and --depth defaults to one turn past the opening.");
                 eprintln!("--shortlist defaults to 100 candidates above 256 matching words. Use 0 to score all guesses (expensive).");
                 std::process::exit(1);
             }
 
-            let mut minimum = scrappy::MIN_TOTAL_TURNS_IMPROVEMENT;
+            let mut minimum = None;
+            let mut budget = None;
+            let mut strategy = None;
+            let mut finalists = None;
+            let mut output = None;
             let mut depth = None;
             let mut shortlist = 100;
             while let Some(option) = args.first().filter(|s| s.starts_with("--")) {
                 if args.len() < 2 { usage(); }
                 match *option {
-                    "--min" => minimum = args[1].parse().unwrap_or_else(|_| usage()),
+                    "--min" => minimum = Some(args[1].parse::<f64>().unwrap_or_else(|_| usage())),
+                    "--budget" => budget = Some(args[1].parse().unwrap_or_else(|_| usage())),
+                    "--strategy" => strategy = Some(args[1]),
+                    "--finalists" => finalists = Some(args[1]),
+                    "--output" => output = Some(args[1]),
                     "--depth" => depth = Some(args[1].parse().unwrap_or_else(|_| usage())),
                     "--shortlist" => shortlist = args[1].parse().unwrap_or_else(|_| usage()),
                     _ => usage(),
@@ -129,13 +139,25 @@ fn main() {
                 args = &args[2..];
             }
 
-            let depth = depth.unwrap_or(args.len() + 1);
-            if args.is_empty() || args.len() > 6 || depth < args.len() + 1 || depth > args.len() + 2
-                || !minimum.is_finite() || minimum < 0.0 {
-                usage();
+            if budget.is_some() || strategy.is_some() || finalists.is_some() {
+                let inputs = usize::from(strategy.is_some()) + usize::from(finalists.is_some()) + usize::from(!args.is_empty());
+                if minimum.is_some() || inputs != 1 { usage(); }
+                let guesses = read_valid_guesses(args, &_valid, set);
+                run_budget(guesses, strategy, finalists, output, &_answers, &_valid, random_valid, budget.unwrap_or(100), depth, shortlist)
+                    .unwrap_or_else(|error| {
+                        eprintln!("Improve failed: {error}");
+                        std::process::exit(1);
+                    });
+            } else {
+                let minimum = minimum.unwrap_or(scrappy::MIN_TOTAL_TURNS_IMPROVEMENT);
+                let depth = depth.unwrap_or(args.len() + 1);
+                if output.is_some() || args.is_empty() || args.len() > 6 || depth < args.len() + 1 || depth > args.len() + 2
+                    || !minimum.is_finite() || minimum < 0.0 {
+                    usage();
+                }
+                let guesses = read_valid_guesses(args, &_valid, set);
+                println!("{}", scrappy::improve(&guesses, &_answers, &_valid, random_valid, depth, minimum, shortlist));
             }
-            let guesses = read_valid_guesses(args, &_valid, set);
-            println!("{}", scrappy::improve(&guesses, &_answers, &_valid, random_valid, depth, minimum, shortlist));
         }
 
         "best_all" => {
@@ -469,6 +491,68 @@ fn main() {
 
     let duration: f64 = start.elapsed().as_secs_f64();
     eprintln!(" -> {duration:.3} sec");
+}
+
+fn run_budget(guesses: Vec<Word>, strategy: Option<&str>, finalists: Option<&str>, output: Option<&str>,
+    answers: &Vec<Word>, valid: &Vec<Word>, random_valid: bool, budget: usize, depth: Option<usize>, shortlist: usize) -> Result<(), String> {
+    use scrappy::budget;
+    use std::io::Write;
+
+    if let Some(path) = output {
+        if Path::new(path).exists() { return Err(format!("{path} already exists. Choose a new output file.")); }
+    }
+    let read = |path| fs::read_to_string(path).map_err(|e| format!("{path}: {e}"));
+    let mut tree = None;
+    let mut openings = Vec::new();
+    if let Some(path) = strategy {
+        let text = read(path)?;
+        if text.trim().is_empty() { return Err("Empty strategy.".into()); }
+        let input = WordleTree::parse(text.lines())?;
+        openings.push(budget::opening(&input));
+        tree = Some(input);
+    } else if let Some(path) = finalists {
+        for line in read(path)?.lines() {
+            if line.trim().is_empty() || line.starts_with("Top ") { continue; }
+            let (_, rest) = line.split_once('[').ok_or_else(|| format!("Expected search output: {line}"))?;
+            let (words, _) = rest.split_once(']').ok_or_else(|| format!("Expected search output: {line}"))?;
+            openings.push(wv_safe(words)?);
+        }
+    } else {
+        openings.push(guesses);
+    }
+    if openings.is_empty() { return Err("No openings to compare.".into()); }
+    let mode = if random_valid { "random-valid" } else { "random-answers" };
+    eprintln!("Optimizing {mode} with at most {budget} exceptions. Comparing the standard, existing rules and the best single change per situation.");
+    if shortlist > 0 { eprintln!("Shortlisting {shortlist} guesses above 256 matching words."); }
+    let mut results = Vec::new();
+    for opening in openings {
+        let max_turn = depth.unwrap_or(opening.len() + 2);
+        if opening.is_empty() || opening.iter().any(|w| !valid.contains(w)) {
+            return Err(format!("Expected a valid fixed opening, got {opening:?}."));
+        }
+        if max_turn < opening.len() || max_turn > opening.len() + 2 {
+            return Err("Use --depth from the opening length through two more turns.".into());
+        }
+        eprintln!("Evaluating {opening:?} through turn {max_turn}...");
+        let plan = budget::optimize(&opening, tree.take(), answers, valid, random_valid, budget, max_turn, shortlist)?;
+        results.push((opening, plan));
+    }
+    results.sort_by(|(a, l), (b, r)| l.score.turns.total_cmp(&r.score.turns)
+        .then_with(|| r.score.letters_found.cmp(&l.score.letters_found)).then_with(|| a.cmp(b)));
+    if results.len() > 1 {
+        println!("Budgeted openings (best first)");
+        for (opening, plan) in &results {
+            println!("{:.4} turns ({:.5} avg), {} letters: {opening:?}", plan.score.turns, plan.score.turns / answers.len() as f64, plan.score.letters_found);
+        }
+    }
+    let winner = &results[0].1;
+    println!("{}", winner.report);
+    if let Some(path) = output {
+        let mut file = fs::File::create_new(path).map_err(|e| format!("{path}: {e}"))?;
+        file.write_all(winner.strategy.as_bytes()).map_err(|e| e.to_string())?;
+        eprintln!("Wrote {path}");
+    }
+    Ok(())
 }
 
 fn parse_scoring(mode: &str) -> Option<rank::Scoring> {

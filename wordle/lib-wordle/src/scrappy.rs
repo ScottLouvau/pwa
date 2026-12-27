@@ -3,7 +3,7 @@ use crate::{bit_vector_slice::BitVectorSlice, word::Word, rank, response::{Respo
 
 pub const MIN_TOTAL_TURNS_IMPROVEMENT: f64 = 3.0;
 
-// TODO: Take in a tree and figure out the next guess rather than assuming a standard one.
+pub mod budget;
 
 /// Evaluate specific guesses and emit a play strategy.
 pub fn recommended_strategy(guesses: &Vec<Word>, next_guess: Word, answers: &Vec<Word>, valid: &Vec<Word>) -> String {
@@ -172,7 +172,9 @@ fn children(answers: &Vec<Word>, words: &Vec<Word>, guess: Word) -> Vec<(Vec<Wor
     let mut by_word = HashMap::new();
     rank::split(answers, guess, &mut by_answer);
     rank::split(words, guess, &mut by_word);
-    by_answer.into_iter().map(|(r, a)| (a, by_word.remove(&r).unwrap())).collect()
+    let mut children: Vec<_> = by_answer.into_iter().map(|(r, a)| (a, by_word.remove(&r).unwrap())).collect();
+    children.sort_unstable_by_key(|(answers, _)| answers[0]);
+    children
 }
 
 fn best_change(answers: &Vec<Word>, words: &Vec<Word>, valid: &Vec<Word>, guesses: &Vec<Word>, standard: Option<Word>, shortlist: usize) -> Improvement {

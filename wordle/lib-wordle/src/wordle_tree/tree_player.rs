@@ -54,49 +54,11 @@ impl TreePlayer<'_> {
             return;
         }
 
-        let mut last_guess = None;
         if let Some(tree) = self.current {
-            if let WordleGuess::Specific(word) = tree.next_guess {
-                last_guess = Some(word);
-            }
-        }
-        
-        let mut last_response = None; 
-        if let Some(guess) = last_guess {
-            if let Some(first_answer) = answers_left.get(0) { 
-                last_response = Some(Response::score(guess, *first_answer));
-            }
-        }
-
-        if let Some(c) = self.current {
-            // Look for the most specific matching child (Cluster > Length > Any)
-            let mut best: Option<(usize, &WordleTree)> = None;
-
-            if let Some(subtree) = &c.subtree {
-                for (i, child) in subtree.iter().enumerate() {
-                    if child.identifier.matches(last_guess, last_response, answers_left) {
-                        //let _child_id = child.identifier.to_string();
-                        let can_stop = child.identifier.is_cluster();
-
-                        if let Some(b) = best {
-                            if child.identifier.is_more_specific(&b.1.identifier) {
-                                best = Some((i, child));
-                            }
-                        } else {
-                            best = Some((i, child));
-                        }
-
-                        if can_stop { break; }
-                    }
-                }
-            }
-
-            if let Some(best) = best {
-                self.path.push(best.0);
-                self.current = Some(best.1);
-            } else {
-                self.current = None;
-            }
+            self.current = tree.matching_child(answers_left).map(|i| {
+                self.path.push(i);
+                &tree.subtree.as_ref().unwrap()[i]
+            });
         }
 
         self.last_turn = turn;

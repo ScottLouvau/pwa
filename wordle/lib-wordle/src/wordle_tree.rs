@@ -162,6 +162,27 @@ impl WordleTree {
         }
     }
 
+    /// The player and strategy optimizer must resolve overlapping rules identically.
+    /// Match against the sorted actual answers, even when random guesses include more words.
+    pub fn matching_child(&self, answers: &Vec<Word>) -> Option<usize> {
+        let children = self.subtree.as_ref()?;
+        let guess = match self.next_guess {
+            WordleGuess::Specific(word) => Some(word),
+            WordleGuess::Random => None,
+        };
+        let response = guess.zip(answers.first()).map(|(g, a)| Response::score(g, *a));
+        let mut best: Option<usize> = None;
+        for (i, child) in children.iter().enumerate() {
+            if child.identifier.matches(guess, response, answers) {
+                if child.identifier.is_cluster() { return Some(i); }
+                if best.is_none_or(|b| child.identifier.is_more_specific(&children[b].identifier)) {
+                    best = Some(i);
+                }
+            }
+        }
+        best
+    }
+
     pub fn has_children(&self) -> bool {
         if let Some(subtree) = &self.subtree {
             return !subtree.is_empty();
