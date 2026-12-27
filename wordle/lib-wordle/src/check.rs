@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use rand::seq::SliceRandom;
-use crate::{word::Word, response::{Response, Constraint}, rank, cluster_vector::ClusterVector, wv_safe, wordle_tree::tree_player::TreePlayer, clubs::Clubs};
+use crate::{word::Word, response::{Response, Constraint}, rank, cluster_vector::ClusterVector, wv_safe, wordle_tree::tree_player::TreePlayer, clubs::Clubs, bit_vector_slice::BitVectorSlice};
 
 pub fn simulate(answers: &Vec<Word>, game_answer_pool: &Vec<Word>, guesses: &Vec<Word>, game_count: usize, strategy: &mut dyn FnMut(&Vec<Word>, usize, &Vec<Word>) -> Option<Word>, print: bool) -> f64 {
     // Use a faster implementation if we're only considering one answer repeatedly
@@ -363,8 +363,8 @@ fn rank_cluster(guess: Word, cluster: &Vec<Word>) -> (f64, Word, ClusterVector) 
 fn rank_all_cluster(guess_options: &Vec<Word>, answers: &Vec<Word>) -> Vec<(f64, Word, ClusterVector)> {
     let mut result;
 
-    if answers.len() > 64 {
-        result = answers.iter().map(|a| rank_cluster(*a, &answers)).collect::<Vec<_>>();
+    if answers.len() > BitVectorSlice::CAPACITY {
+        result = guess_options.iter().map(|a| rank_cluster(*a, &answers)).collect::<Vec<_>>();
     } else {
         result = Vec::new();
 

@@ -82,6 +82,7 @@ impl BestConsiderState<'_> {
 
 impl Clubs<'_> {
     pub fn new<'a>(answers: &'a Vec<Word>, valid: &'a Vec<Word>) -> Clubs<'a> {
+        assert!(answers.len() <= BitVectorSlice::CAPACITY);
         let mut result = Clubs {
             letters: [LetterClubs::new(); 26],
             answer_count: answers.len(),
@@ -270,34 +271,33 @@ impl Clubs<'_> {
     }
 
     pub fn count_random_turns(&self, within: BitVectorSlice) -> f64 {
+        self.count_random_turns_cache(within, &mut HashMap::new())
+    }
+
+    fn count_random_turns_cache(&self, within: BitVectorSlice, cache: &mut HashMap<BitVectorSlice, f64>) -> f64 {
         let outer_count = within.count();
         if outer_count < 3 {
             return ((outer_count * 2) - 1) as f64;
-        } else {
-            let mut inner_total = 0.0;
-
-            for index in within.iter() {
-                let guess = self.answers[index];
-
-                self.for_each_cluster(within, guess, &mut |_, subcluster| {
-                    inner_total += self.count_random_turns(subcluster);
-                });
-            }
-
-            return (outer_count as f64) + (inner_total / outer_count as f64);
         }
+
+        if let Some(turns) = cache.get(&within) {
+            return *turns;
+        }
+
+        let mut inner_total = 0.0;
+        for index in within.iter() {
+            self.for_each_cluster(within, self.answers[index], &mut |_, subcluster| {
+                inner_total += self.count_random_turns_cache(subcluster, cache);
+            });
+        }
+
+        let turns = (outer_count as f64) + (inner_total / outer_count as f64);
+        cache.insert(within, turns);
+        turns
     }
 
     pub fn count_random_turns_after(&self, within: BitVectorSlice, next_guess: Word) -> f64 {
-        // One per answer left for next_guess itself being guessed
-        let mut best_turns = within.count() as f64;
-
-        // Plus the remaining turns per sub-cluster
-        self.for_each_cluster(within, next_guess, &mut |_, subcluster| {
-            best_turns += self.count_random_turns(subcluster);
-        });
-
-        best_turns
+        self.count_random_turns_after_cache(within, next_guess, &mut HashMap::new())
     }
 
     pub fn count_random_turns_after_cache(&self, within: BitVectorSlice, next_guess: Word, cache: &mut HashMap<BitVectorSlice, f64>) -> f64 {
@@ -306,13 +306,7 @@ impl Clubs<'_> {
 
         // Plus the remaining turns per sub-cluster
         self.for_each_cluster(within, next_guess, &mut |_, subcluster| {
-            if let Some(inner_turns) = cache.get(&subcluster) {
-                best_turns += inner_turns;
-            } else {
-                let inner_turns = self.count_random_turns(subcluster);
-                cache.insert(subcluster, inner_turns);
-                best_turns += inner_turns;
-            }
+            best_turns += self.count_random_turns_cache(subcluster, cache);
         });
 
         best_turns
@@ -349,7 +343,7 @@ impl Clubs<'_> {
 
     fn for_each_cluster_recursive(&self, guess: Word, next_letter_index: usize, matches: BitVectorSlice, tiles: u16, action: &mut impl FnMut(Response, BitVectorSlice)) {
         // If set is empty, stop
-        if matches.count() == 0 { return; }
+        if matches == BitVectorSlice::new() { return; }
 
         if next_letter_index >= 5 {
             // If we've intersected all letter-sets, call the action (except for the 'self' cluster)
@@ -371,16 +365,15 @@ impl Clubs<'_> {
             self.for_each_cluster_recursive(guess, next_letter_index + 1, yellow_matches, (tiles << 2) + 1, action);
 
             // Recurse for Black: Words which don't have this letter at all
-            let mut black_matches = self.letters[letter].any;
-            black_matches.not(self.answer_count);
-            black_matches.intersect_with(&matches);
+            let mut black_matches = matches;
+            black_matches.except_with(&self.letters[letter].any);
             self.for_each_cluster_recursive(guess, next_letter_index + 1, black_matches, (tiles << 2) + 0, action);
         }
     }
 
     fn for_each_cluster_repeats_recursive(&self, guess: Word, next_letter_index: usize, matches: BitVectorSlice, tiles: u16, action: &mut impl FnMut(Response, BitVectorSlice)) {
         // If set is empty, stop
-        if matches.count() == 0 { return; }
+        if matches == BitVectorSlice::new() { return; }
 
         if next_letter_index >= 5 {
             // If we've intersected all letter-sets, call the action (except for the 'self' cluster)
@@ -481,6 +474,26 @@ mod tests {
     use assert_float_eq::*;
     use super::*;
     use crate::*;
+
+    #[test]
+    fn large_cluster() {
+        let words = include_str!("../../data/2309/answers.txt").lines().take(BitVectorSlice::CAPACITY).map(w).collect::<Vec<_>>();
+        let clubs = Clubs::new(&words, &words);
+        let mut map = HashMap::new();
+        let mut cache = HashMap::new();
+
+        for guess in [w("slate"), w("floss"), words[64]] {
+            rank::split(&words, guess, &mut map);
+            let clusters = clubs.split(guess, clubs.all_vector());
+            assert_eq!(clusters.len(), map.len());
+            for (response, cluster) in clusters {
+                assert_eq!(clubs.cluster_to_words(cluster), map[&response]);
+            }
+
+            let turns = clubs.count_random_turns_after_cache(clubs.all_vector(), guess, &mut cache);
+            assert_float_absolute_eq!(turns, words.len() as f64 + rank::total_turns_random_map_exact(&map));
+        }
+    }
 
     #[test]
     fn split() {
