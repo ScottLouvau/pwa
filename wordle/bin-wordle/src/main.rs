@@ -50,6 +50,7 @@ const USAGE: &str = "Usage: wordle_v2 <mode> [--set <wordSet>]? <args>...
  
  search          : Find the best starting words after specific starting guesses by considering all possible guesses and scoring them. (expensive)
 
+ score           : Score fixed guesses and then a particular pattern. Report total and average turns.
  score_answers   : Score answers by 'difficulty' (the sum of cluster size containing this answer across every possible guess)
  score_guesses   : Score each allowed guess by the number of clusters created (number of different tile responses)
  neighbors       : Show the most common neighbors for each letter (to help coming up with possible words when a particular letter is known)
@@ -267,6 +268,41 @@ fn main() {
             let guesses_and_responses = read_guesses_and_responses(args);
             let guesses_and_responses = analyze::parse_into_guesses_and_responses(guesses_and_responses);
             analyze::stats(&_answers, &_valid, guesses_and_responses);
+        }
+
+        "score" => {
+            if args.len() < 2 {
+                eprintln!("Usage: wordle score [random-valid|random-answers|predicted] <startingGuesses>...");
+                std::process::exit(1);
+            }
+
+            let mode = args[0];
+            args = &args[1..];
+
+            let scoring = match mode {
+                "random-valid" => rank::Scoring::RandomValid,
+                "random-answers" => rank::Scoring::RandomAnswers,
+                "predicted" => rank::Scoring::Predicted,
+                _ => {
+                    eprintln!("Unknown scoring mode '{mode}'. Choose random-valid, random-answers or predicted.");
+                    std::process::exit(1);
+                }
+            };
+
+            let mut guesses = Vec::new();
+            for arg in args {
+                let Some(guess) = Word::new(arg).filter(|word| _valid.contains(word)) else {
+                    eprintln!("'{arg}' is not a valid guess in {set}.");
+                    std::process::exit(1);
+                };
+                guesses.push(guess);
+            }
+
+            let score = rank::score_opening(&_answers, &_valid, &guesses, scoring);
+            let count = _answers.len() as f64;
+            println!("{guesses:?} ({mode}, {} answers)", _answers.len());
+            println!("Turns: {:.2} ({:.4} average)", score.turns, score.turns / count);
+            println!("Letters found: {} ({:.4} average)", score.letters_found, score.letters_found as f64 / count);
         }
 
         "search" => {

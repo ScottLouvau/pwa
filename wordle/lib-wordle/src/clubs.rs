@@ -271,13 +271,23 @@ impl Clubs<'_> {
     }
 
     pub fn count_random_turns(&self, within: BitVectorSlice) -> f64 {
-        self.count_random_turns_cache(within, &mut HashMap::new())
+        self.count_random_turns_for(within, within)
     }
 
-    fn count_random_turns_cache(&self, within: BitVectorSlice, cache: &mut HashMap<BitVectorSlice, f64>) -> f64 {
+    /// Index all possible random guesses in Clubs, but only charge turns for actual answers.
+    pub fn count_random_turns_for(&self, within: BitVectorSlice, answers: BitVectorSlice) -> f64 {
+        self.count_random_turns_cache(within, answers, &mut HashMap::new())
+    }
+
+    fn count_random_turns_cache(&self, within: BitVectorSlice, mut answers: BitVectorSlice, cache: &mut HashMap<BitVectorSlice, f64>) -> f64 {
+        answers.intersect_with(&within);
+        let answer_count = answers.count() as f64;
+        if answer_count == 0.0 { return 0.0; }
+
         let outer_count = within.count();
-        if outer_count < 3 {
-            return ((outer_count * 2) - 1) as f64;
+        // With two possible guesses, each answer takes one or two turns with equal probability.
+        if outer_count <= 2 {
+            return answer_count * (outer_count + 1) as f64 / 2.0;
         }
 
         if let Some(turns) = cache.get(&within) {
@@ -287,11 +297,11 @@ impl Clubs<'_> {
         let mut inner_total = 0.0;
         for index in within.iter() {
             self.for_each_cluster(within, self.answers[index], &mut |_, subcluster| {
-                inner_total += self.count_random_turns_cache(subcluster, cache);
+                inner_total += self.count_random_turns_cache(subcluster, answers, cache);
             });
         }
 
-        let turns = (outer_count as f64) + (inner_total / outer_count as f64);
+        let turns = answer_count + (inner_total / outer_count as f64);
         cache.insert(within, turns);
         turns
     }
@@ -306,7 +316,7 @@ impl Clubs<'_> {
 
         // Plus the remaining turns per sub-cluster
         self.for_each_cluster(within, next_guess, &mut |_, subcluster| {
-            best_turns += self.count_random_turns_cache(subcluster, cache);
+            best_turns += self.count_random_turns_cache(subcluster, subcluster, cache);
         });
 
         best_turns

@@ -1,4 +1,5 @@
 use std::{collections::{HashMap, HashSet}, mem};
+use crate::{bit_vector_slice::BitVectorSlice, clubs::Clubs};
 use crate::{word::{Word, self}, response::{Response, ResponseSet}, cluster_vector::ClusterVector};
 
 /// Split a cluster given a next guess - return a map of each distinct response and the answers which get that response.
@@ -125,6 +126,98 @@ pub fn total_turns_pessimistic_map<T>(map: &HashMap<T, Vec<Word>>) -> usize {
 /// Compute ideal total turns. (Assume every cluster has one guess which will be correct or distinguish every other answer)
 pub fn total_turns_ideal_map<T>(map: &HashMap<T, Vec<Word>>) -> usize {
     ClusterVector::from_map(map).total_turns_ideal()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Scoring {
+    Predicted,
+    RandomAnswers,
+    RandomValid,
+}
+
+pub struct Score {
+    pub turns: f64,
+    pub letters_found: usize,
+}
+
+/// Play the fixed guesses until solved, then score the random continuation.
+/// Count each distinct answer letter revealed during the opening once per game.
+pub fn score_opening(answers: &Vec<Word>, valid: &Vec<Word>, guesses: &Vec<Word>, scoring: Scoring) -> Score {
+    let mut score = Score { turns: 0.0, letters_found: 0 };
+    let mut letters = 0;
+    for guess in guesses {
+        letters |= guess.letters_in_word();
+    }
+
+    for answer in answers {
+        let turns = guesses.iter().position(|g| g == answer).map_or(guesses.len(), |i| i + 1);
+        score.turns += turns as f64;
+        score.letters_found += (letters & answer.letters_in_word()).count_ones() as usize;
+    }
+
+    // split omits wins, including valid guesses that aren't answers.
+    let words = if scoring == Scoring::RandomValid { valid } else { answers };
+    let mut clusters = vec![words.clone()];
+    let mut map = HashMap::new();
+    for guess in guesses {
+        let mut next = Vec::new();
+        for cluster in clusters {
+            split(&cluster, *guess, &mut map);
+            next.extend(map.drain().map(|(_, words)| words));
+        }
+        clusters = next;
+    }
+
+    if scoring == Scoring::Predicted {
+        let mut cv = ClusterVector::new(Vec::new());
+        for cluster in clusters {
+            cv.add(cluster.len());
+        }
+        score.turns += cv.total_turns_predicted() as f64;
+    } else {
+        let answers = answers.iter().copied().collect();
+        for cluster in clusters {
+            // Opening clusters are disjoint, so their cached subsets can't overlap.
+            score.turns += random_turns_for(&cluster, &answers, &mut HashMap::new());
+        }
+    }
+
+    score
+}
+
+/// Only answers contribute turns, but every word in the cluster is equally likely to be guessed.
+fn random_turns_for(words: &Vec<Word>, answers: &HashSet<Word>, cache: &mut HashMap<Vec<Word>, f64>) -> f64 {
+    // Different guesses in a large cluster often lead to the same smaller cluster.
+    if let Some(turns) = cache.get(words) { return *turns; }
+    if words.len() <= BitVectorSlice::CAPACITY {
+        let mut mask = BitVectorSlice::new();
+        for (i, word) in words.iter().enumerate() {
+            if answers.contains(word) { mask.add(i); }
+        }
+
+        if mask.count() == 0 { return 0.0; }
+        let clubs = Clubs::new(words, words);
+        let turns = clubs.count_random_turns_for(clubs.all_vector(), mask);
+        if words.len() > 2 { cache.insert(words.clone(), turns); }
+        return turns;
+    }
+
+    // Large clusters can occur after just one guess. Split normally until Clubs fits.
+    let count = words.iter().filter(|word| answers.contains(*word)).count();
+    if count == 0 { return 0.0; }
+
+    let mut map = HashMap::new();
+    let mut total = 0.0;
+    for guess in words {
+        split(words, *guess, &mut map);
+        for cluster in map.values() {
+            total += random_turns_for(cluster, answers, cache);
+        }
+    }
+
+    let turns = count as f64 + total / words.len() as f64;
+    cache.insert(words.clone(), turns);
+    turns
 }
 
 pub fn total_turns_random(cluster: &Vec<Word>) -> f64 {
@@ -307,7 +400,65 @@ pub fn total_turns_perfect(cluster: &Vec<Word>, valid: &Vec<Word>, strategy: Opt
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::path::Path;
+    use super::{score_opening, Scoring};
+    use crate::wv;
     use crate::{word::Word, response::{Response, ResponseSet}};
+
+    #[test]
+    fn score_fixed_guesses() {
+        let answers = wv("civic, civil, vivid");
+        let guesses = wv("civic, civil");
+        for mode in [Scoring::Predicted, Scoring::RandomAnswers, Scoring::RandomValid] {
+            let score = score_opening(&answers, &answers, &guesses, mode);
+            assert_eq!(score.turns, 1.0 + 2.0 + 3.0);
+            assert_eq!(score.letters_found, 3 + 4 + 2);
+        }
+    }
+
+    #[test]
+    fn one_answer_two_valid_words() {
+        let answers = wv("crust");
+        let valid = wv("clint, soare, crust, curst, lying");
+        let guesses = wv("clint, soare");
+        assert_eq!(score_opening(&answers, &valid, &guesses, Scoring::RandomAnswers).turns, 3.0);
+        assert_eq!(score_opening(&answers, &valid, &guesses, Scoring::RandomValid).turns, 3.5);
+    }
+
+    #[test]
+    fn random_valid_matches_random_answers() {
+        let words = wv("belie, bible, bilge, liege");
+        let score = score_opening(&words, &words, &Vec::new(), Scoring::RandomValid);
+        assert_eq!(score.turns, super::total_turns_random(&words));
+    }
+
+    #[test]
+    fn larger_than_clubs() {
+        // Every wrong guess has a green B against every other wrong guess,
+        // so an all-black response uniquely identifies AAAAA.
+        let answers = wv("aaaaa");
+        let mut valid = answers.clone();
+        for first in 'b'..='q' {
+            for second in 'b'..='q' {
+                valid.push(w(&format!("bbb{first}{second}")));
+            }
+        }
+        let score = score_opening(&answers, &valid, &Vec::new(), Scoring::RandomValid);
+        assert_eq!(score.turns, 1.0 + 256.0 / 257.0);
+    }
+
+    #[test]
+    fn score_clint_soare() {
+        let answers = Word::parse_file(Path::new("../data/2315/answers.txt"));
+        let valid = Word::parse_file(Path::new("../data/2315/valid.txt"));
+        let guesses = wv("clint, soare");
+        // Neither guess is an answer. All games use both starting guesses.
+        let score = score_opening(&answers, &valid, &guesses, Scoring::RandomValid);
+        assert!((score.turns - 10154.27048678607).abs() < 0.000001);
+        assert_eq!(score.letters_found, 7053);
+        let score = score_opening(&answers, &valid, &guesses, Scoring::RandomAnswers);
+        assert!((score.turns - 8594.510664905934).abs() < 0.000001);
+    }
 
     #[test]
     fn total_turns_random() {
