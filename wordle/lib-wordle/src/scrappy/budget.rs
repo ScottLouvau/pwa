@@ -1,11 +1,11 @@
 //! Allocate a limited number of exceptions across disjoint response branches.
-//! Compare the default, the supplied strategy's play, and the best single change
+//! Compare the default, the supplied strategy's play, and the best few changes
 //! from improve. The budget allocation is exact over those choices.
 
-use super::{best_change, children};
+use super::{best_change, children, parallel};
 use crate::{rank::{self, Score}, response::Response, word::Word,
     wordle_tree::{WordleGuess, WordleTree, WordleTreeIdentifier, WordleTreeToStringOptions}};
-use std::collections::{HashMap, HashSet};
+use std::{collections::{HashMap, HashSet}, thread};
 use WordleGuess::{Random, Specific};
 use WordleTreeIdentifier::{Any, Response as On};
 
@@ -18,11 +18,30 @@ pub enum Input {
     Finalists(String),
 }
 
-pub struct Options {
-    pub random_valid: bool,        // Guess from all matching words or just the remaining answers?
+pub struct Options<'a> {
+    pub words: &'a Vec<Word>,      // Words to guess randomly. Must include every answer.
+    pub mode: &'a str,             // Name of the random play style for the report.
     pub budget: usize,             // Maximum total exceptions, including any kept from the input tree.
     pub depth: Option<usize>,      // Last turn on which to look for a new exception.
     pub shortlist: usize,          // Guesses to score in large clusters. Zero tries them all.
+    pub choices: usize,            // Replacements to try for the last standard guess in each situation.
+    pub letter_value: f64,         // Turns to give up for each new letter found.
+    pub threads: usize,
+}
+
+impl Options<'_> {
+    pub fn new(words: &Vec<Word>) -> Options<'_> {
+        Options {
+            words,
+            mode: "random-valid",
+            budget: 100,
+            depth: None,
+            shortlist: 100,
+            choices: 10,
+            letter_value: 0.0,
+            threads: thread::available_parallelism().map_or(1, |n| n.get()),
+        }
+    }
 }
 
 pub struct ResultPlan {
@@ -73,12 +92,13 @@ pub fn compare(input: Input, answers: &Vec<Word>, valid: &Vec<Word>, options: &O
         }
 
         progress(&guesses, depth);
-        let plan = optimize(&guesses, tree, answers, valid, options.random_valid, options.budget, depth, options.shortlist)?;
+        let plan = optimize(&guesses, tree, answers, valid, depth, options)?;
         results.push((guesses, plan));
     }
 
-    // Rank by turns after applying exceptions. Break ties by letters found, then alphabetically.
-    results.sort_by(|(a, l), (b, r)| l.score.turns.total_cmp(&r.score.turns)
+    // Rank by turns after applying exceptions, less any credit for letters. Break ties by letters found, then alphabetically.
+    let cost = |score: &Score| score.turns - options.letter_value * score.letters_found as f64;
+    results.sort_by(|(a, l), (b, r)| cost(&l.score).total_cmp(&cost(&r.score))
         .then_with(|| r.score.letters_found.cmp(&l.score.letters_found))
         .then_with(|| a.cmp(b)));
 
@@ -99,13 +119,14 @@ struct Rule {
 #[derive(Clone, Default)]
 struct Plan {
     turns: f64,                    // Total remaining turns across all answers in this branch.
+    cost: f64,                     // Turns less the credit for letters found.
     letters: usize,                // New letters found before switching to random play.
     rules: Vec<Rule>,              // Rules in play order, with parents before their follow-ups.
 }
 
 impl Plan {
     fn better_than(&self, other: &Plan) -> bool {
-        if (self.turns - other.turns).abs() > 1e-8 { return self.turns < other.turns; }
+        if (self.cost - other.cost).abs() > 1e-8 { return self.cost < other.cost; }
         if self.letters != other.letters { return self.letters > other.letters; }
 
         // Don't memorize another rule if it doesn't save turns or find more letters.
@@ -114,6 +135,7 @@ impl Plan {
 
     fn add(&mut self, other: &Plan) {
         self.turns += other.turns;
+        self.cost += other.cost;
         self.letters += other.letters;
         self.rules.extend_from_slice(&other.rules);
     }
@@ -162,18 +184,19 @@ fn combine(mut left: Vec<Plan>, right: Vec<Plan>, budget: usize) -> Vec<Plan> {
     prune(choices)
 }
 
-fn planned(guess: Word, answers: &[Word], path: &Path) -> Plan {
+fn planned(guess: Word, answers: &[Word], path: &Path, letter_value: f64) -> Plan {
     // Only credit letters which haven't already been revealed by an earlier guess.
     let mut letters = guess.letters_in_word();
     for (previous, _) in path {
         letters &= !previous.letters_in_word();
     }
 
-    let found = answers.iter().map(|w| (letters & w.letters_in_word()).count_ones() as usize).sum();
+    let found: usize = answers.iter().map(|w| (letters & w.letters_in_word()).count_ones() as usize).sum();
 
     // Each remaining answer costs one turn for this guess, including the answer it solves.
     Plan {
         turns: answers.len() as f64,
+        cost: answers.len() as f64 - letter_value * found as f64,
         letters: found,
         rules: Vec::new(),
     }
@@ -184,14 +207,14 @@ struct Optimizer<'a> {
     actual: HashSet<Word>,         // Only these words contribute turns when scoring a cluster.
     opening: &'a [Word],           // Standard guesses, before applying any exceptions.
     depth: usize,
-    shortlist: usize,
+    options: &'a Options<'a>,
 }
 
 impl Optimizer<'_> {
     fn random(&self, words: &Vec<Word>) -> Plan {
         // Random play uses no more rules and earns no more credit for letters found.
         let turns = rank::random_turns_for(words, &self.actual, &mut HashMap::new());
-        Plan { turns, ..Plan::default() }
+        Plan { turns, cost: turns, ..Plan::default() }
     }
 
     // Score the actual tree, independent of stored estimates. Recompute node
@@ -200,7 +223,7 @@ impl Optimizer<'_> {
         let mut result = match tree.next_guess {
             Random => self.random(words),
             Specific(guess) => {
-                let mut result = planned(guess, answers, path);
+                let mut result = planned(guess, answers, path, self.options.letter_value);
 
                 // Match tree rules using the actual answers. Carry all matching words
                 // along separately for when the strategy switches to random guessing.
@@ -243,12 +266,12 @@ impl Optimizer<'_> {
         self.opening.get(path.len()).copied().map_or(Random, Specific)
     }
 
-    fn plans(&self, tree: Option<&WordleTree>, answers: &Vec<Word>, words: &Vec<Word>, path: &mut Path, budget: usize) -> Vec<Plan> {
+    fn plans(&self, tree: Option<&WordleTree>, answers: &Vec<Word>, words: &Vec<Word>, path: &Path, budget: usize) -> Vec<Plan> {
         let standard = self.default_guess(path);
         let mut choices = vec![standard];
 
         // Always consider the standard. If we can spend a rule, also try keeping
-        // the current strategy's guess and playing the best single change.
+        // the current strategy's guess and playing the best few changes.
         if budget > 0 && !path.is_empty() {
             if let Some(existing) = tree.map(|t| t.next_guess) {
                 if existing != standard { choices.push(existing); }
@@ -263,11 +286,15 @@ impl Optimizer<'_> {
                     Random => None,
                 };
 
-                let change = best_change(answers, words, self.valid, &guesses, next, self.shortlist);
-                let guess = Specific(change.guess);
+                // A runner-up can win once it has its own follow-ups. This rarely helps on later turns.
+                let count = if standard == Random { 1 } else { self.options.choices };
+                let change = best_change(answers, words, self.valid, &guesses, next, self.options, count);
 
-                if !choices.contains(&guess) && (standard != Random || change.saved() > 1e-9) {
-                    choices.push(guess);
+                for word in &change.choices {
+                    let guess = Specific(*word);
+                    if !choices.contains(&guess) && (standard != Random || change.saved() > 1e-9) {
+                        choices.push(guess);
+                    }
                 }
             }
         }
@@ -277,7 +304,7 @@ impl Optimizer<'_> {
         for guess in choices {
             let mut base = match guess {
                 Random => self.random(words),
-                Specific(word) => planned(word, answers, path),
+                Specific(word) => planned(word, answers, path, self.options.letter_value),
             };
 
             // Reserve the rule for this guess before distributing the rest to its children.
@@ -288,24 +315,28 @@ impl Optimizer<'_> {
 
             let mut plans = vec![base];
             if let Specific(word) = guess {
-                for (child, matching) in children(answers, words, word) {
+                // Each response to the first guess is independent, so score those in parallel.
+                let threads = if path.is_empty() { self.options.threads } else { 1 };
+                let branches = parallel(&children(answers, words, word), threads, |(_, m)| m.len(), |(child, matching)| {
                     // Follow the old subtree only if we played the same guess.
                     // Otherwise the old responses no longer describe these clusters.
                     let fallback = WordleTree::new_sentinel();
                     let next = tree.filter(|t| t.next_guess == guess).map(|t| {
-                        match t.matching_child(&child) {
+                        match t.matching_child(child) {
                             Some(i) => &t.subtree.as_ref().unwrap()[i],
                             None => &fallback,
                         }
                     });
 
-                    // Combine this response with the ones already considered for this guess.
+                    let mut path = path.clone();
                     path.push((word, Response::score(word, child[0])));
 
-                    let options = self.plans(next, &child, &matching, path, budget - cost);
-                    plans = combine(plans, options, budget);
+                    self.plans(next, child, matching, &path, budget - cost)
+                });
 
-                    path.pop();
+                // Combine each response with the ones already considered for this guess.
+                for options in branches {
+                    plans = combine(plans, options, budget);
                 }
             }
 
@@ -379,17 +410,17 @@ pub fn opening(tree: &WordleTree) -> Vec<Word> {
 
 /// Choose exceptions for one opening. If given a strategy, compare against its actual play.
 pub fn optimize(guesses: &[Word], mut tree: Option<WordleTree>, answers: &Vec<Word>, valid: &Vec<Word>,
-    random_valid: bool, budget: usize, depth: usize, shortlist: usize) -> Result<ResultPlan, String> {
+    depth: usize, options: &Options) -> Result<ResultPlan, String> {
     if guesses.is_empty() { return Err("Expected a fixed first guess.".into()); }
 
     // Only the random guess pool changes between modes. Score the same answers in both.
-    let words = if random_valid { valid } else { answers };
+    let words = options.words;
     let optimizer = Optimizer {
         valid,
         actual: answers.iter().copied().collect(),
         opening: guesses,
         depth,
-        shortlist,
+        options,
     };
 
     // Score the input with the same word lists and scoring mode as the proposed changes.
@@ -397,7 +428,7 @@ pub fn optimize(guesses: &[Word], mut tree: Option<WordleTree>, answers: &Vec<Wo
     let original = tree.as_mut().map(|t| optimizer.replay(t, answers, words, &mut path));
 
     // The first plan uses no rules. Each subsequent plan improves on all cheaper plans.
-    let plans = optimizer.plans(tree.as_ref(), answers, words, &mut path, budget);
+    let plans = optimizer.plans(tree.as_ref(), answers, words, &path, options.budget);
     let best = plans.last().unwrap();
 
     // Replay the new tree to fill in its counts and check that it plays the selected rules.
@@ -410,14 +441,14 @@ pub fn optimize(guesses: &[Word], mut tree: Option<WordleTree>, answers: &Vec<Wo
 
     // Always include the response for an explicit skip, even for a single answer.
     let mut strategy = String::new();
-    let options = WordleTreeToStringOptions {
+    let format = WordleTreeToStringOptions {
         always_show_identifiers: true,
         ..WordleTreeToStringOptions::default()
     };
 
-    output.add_to_string(&options, 0, &mut strategy);
+    output.add_to_string(&format, 0, &mut strategy);
 
-    let report = report(&optimizer, &plans, original.as_ref(), answers.len(), budget);
+    let report = report(&optimizer, &plans, original.as_ref(), answers.len(), options.budget);
     let score = Score {
         turns: best.turns,
         letters_found: best.letters,
@@ -517,7 +548,7 @@ mod tests {
     fn compare_finalists() {
         let answers = wv("crust");
         let valid = wv("clint, soare, crust, curst");
-        let options = Options { random_valid: true, budget: 0, depth: None, shortlist: 100 };
+        let options = Options { budget: 0, ..Options::new(&valid) };
 
         // Read guesses from search output, ignoring the previous scores and cluster vectors.
         let text = "Top 2 (best first):\n1 turns: [clint, soare] [1]\n2 turns: [crust] []";
@@ -539,7 +570,7 @@ mod tests {
     #[test]
     fn invalid_budget_inputs() {
         let answers = wv("crust");
-        let options = Options { random_valid: false, budget: 1, depth: Some(4), shortlist: 100 };
+        let options = Options { budget: 1, depth: Some(4), ..Options::new(&answers) };
 
         // Don't start scoring an empty file, a malformed result, an unknown word or an invalid depth.
         let inputs = [
@@ -558,7 +589,7 @@ mod tests {
     #[test]
     fn allocate_across_branches() {
         let plan = |turns, letters, rules| Plan {
-            turns, letters, rules: vec![Rule { path: Vec::new(), guess: Random }; rules],
+            turns, cost: turns, letters, rules: vec![Rule { path: Vec::new(), guess: Random }; rules],
         };
 
         // Spending both rules in one branch beats taking the two best single changes.
@@ -585,7 +616,7 @@ mod tests {
         // With one exception, play CRUST instead of SOARE and drop the CURST follow-up.
         for (budget, expected) in [(0, 3.5), (1, 2.0)] {
             let tree = WordleTree::parse(input.lines()).unwrap();
-            let result = optimize(&guesses, Some(tree), &answers, &valid, true, budget, 4, 0).unwrap();
+            let result = optimize(&guesses, Some(tree), &answers, &valid, 4, &Options { budget, shortlist: 0, ..Options::new(&valid) }).unwrap();
 
             assert_eq!(result.score.turns, expected);
             assert!(result.report.contains("Input strategy  4.00 turns"));
@@ -616,12 +647,13 @@ mod tests {
         let second = Rule { path, guess: Specific(w("fowth")) };
 
         let mut tree = build(&guesses, &[first, second]);
+        let options = Options::new(&valid);
         let optimizer = Optimizer {
             valid: &valid,
             actual: answers.iter().copied().collect(),
             opening: &guesses,
             depth: 4,
-            shortlist: 0,
+            options: &options,
         };
 
         // Check the combined cost of the opening and both exceptions.
@@ -638,7 +670,7 @@ mod tests {
 
         // Read and score v13, then see what remains with no exceptions.
         let input = include_str!("../../../data/v13.txt");
-        let options = Options { random_valid: true, budget: 0, depth: Some(4), shortlist: 100 };
+        let options = Options { budget: 0, depth: Some(4), ..Options::new(&valid) };
         let results = compare(Input::Strategy(input.into()), &answers, &valid, &options, |_, _| {}).unwrap();
         let (guesses, result) = &results[0];
 

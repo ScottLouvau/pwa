@@ -141,19 +141,14 @@ pub fn interesting_letters(words: &[Word]) -> u32 {
         result = result | word.letters_in_word();
     }
 
+    // A letter in all of the same positions in every word can't tell them apart.
+    // Check every copy; EAGLE and EERIE both start with E, but the other copies differ.
     if words.len() > 1 {
-        for i in 0..5 {
-            let letter = words[0].iter_index().nth(i).unwrap();
-            let mut all_same = true;
-            
-            for word in &words[1..] {
-                if word.iter_index().nth(i).unwrap() != letter {
-                    all_same = false;
-                    break;
-                }
-            }
+        for letter in words[0].iter_index() {
+            let same = |word: &Word| word.iter_index().zip(words[0].iter_index())
+                .all(|(l, r)| (l == letter) == (r == letter));
 
-            if all_same {
+            if words[1..].iter().all(same) {
                 result &= !(1u32 << letter);
             }
         }
@@ -214,6 +209,10 @@ mod tests {
         // All letters but C are in different positions
         let letters = interesting_letters(&vec![w("abcde"), w("edcba")]);
         assert_eq!(letters, (1u32 << 0) | (1u32 << 1) | (1u32 << 3) | (1u32 << 4));
+
+        // Every word starts with A, but only the first has another copy
+        let letters = interesting_letters(&vec![w("abcda"), w("abcde")]);
+        assert_eq!(letters, (1u32 << 0) | (1u32 << 4));
     }
 
     #[test]

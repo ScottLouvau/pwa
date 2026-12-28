@@ -132,6 +132,7 @@ pub fn total_turns_ideal_map<T>(map: &HashMap<T, Vec<Word>>) -> usize {
 pub enum Scoring {
     Predicted,
     RandomAnswers,
+    RandomNormal,           // Valid words the player might think are answers, including the answers.
     RandomValid,
 }
 
@@ -143,10 +144,11 @@ pub struct Score {
 
 /// Play the fixed guesses until solved, then score the random continuation.
 /// Count each distinct answer letter revealed during the opening once per game.
-pub fn score_opening(answers: &Vec<Word>, valid: &Vec<Word>, guesses: &Vec<Word>, scoring: Scoring) -> Score {
+/// For RandomNormal and RandomValid, 'words' are the ones to guess randomly.
+pub fn score_opening(answers: &Vec<Word>, words: &Vec<Word>, guesses: &Vec<Word>, scoring: Scoring) -> Score {
     let mut score = score_fixed(answers, guesses);
     // split omits wins, including valid guesses that aren't answers.
-    let words = if scoring == Scoring::RandomValid { valid } else { answers };
+    let words = if matches!(scoring, Scoring::RandomNormal | Scoring::RandomValid) { words } else { answers };
     let mut clusters = vec![words.clone()];
     let mut map = HashMap::new();
     for guess in guesses {
@@ -369,7 +371,7 @@ pub fn total_turns_perfect(cluster: &Vec<Word>, valid: &Vec<Word>, strategy: Opt
             let terrible = 2 * length - 1;
 
             for guess in valid.iter() {
-                if guess.letters_in_word() | interesting_letters == 0 { continue; }
+                if guess.letters_in_word() & interesting_letters == 0 { continue; }
 
                 counts(cluster, *guess, &mut count_map);
                 let score = ClusterVector::from_counts(&count_map).total_turns_ideal();

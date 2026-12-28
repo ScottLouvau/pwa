@@ -2,7 +2,7 @@
 // Header: version, scoring mode and a fingerprint of the search inputs.
 // Record: unit ID, number scored, zero or more (turns, letters, guesses) groups and a checksum.
 
-use super::{Opening, Options, Results, Score, Word};
+use super::{Opening, Options, Results, Score, Scoring, Word};
 use std::{fs::{File, OpenOptions}, hash::{DefaultHasher, Hash, Hasher}, io::{self, BufRead, BufReader, Seek, SeekFrom, Write}, path::Path};
 
 fn fingerprint(input: impl Hash) -> u64 {
@@ -20,8 +20,10 @@ fn invalid() -> io::Error {
 pub(super) fn open(path: &Path, answers: &[Word], valid: &[Word], initial: &[Word], count: usize,
     options: &Options, done: &mut [bool], results: &mut Results) -> io::Result<File> {
     // Check both word lists. Changing the order of valid guesses can change which guesses belong to each unit.
-    let signature = fingerprint((answers, valid, initial, count, options.after,
+    let mut signature = fingerprint((answers, valid, initial, count, options.after,
         options.cutoff.to_bits(), options.ratio.to_bits(), done.len()));
+    if options.scoring == Scoring::RandomNormal { signature = fingerprint((signature, options.normal)); }
+
     let header = format!("wordle-search-v1 {:?} {signature:016x}\n", options.scoring);
 
     // Only one search may append to this file. Keep the lock until the search finishes.

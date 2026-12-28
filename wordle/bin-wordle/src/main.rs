@@ -37,10 +37,16 @@ const USAGE: &str = "Usage: wordle_v2 <mode> [--set <wordSet>]? <args>...
   Generate a strategy tree file given the strategy name and initial guesses.
   Strategies: 'standard', 'hybrid', 'best', 'first', 'v11'
   
- simulate <game_count> <strategyPath> [--games <answers_file_path> | --answer <single_answer> | --cluster <target_word> <at_turn>]? [--total]
+ simulate [<play>] <game_count> <strategyPath> [--games <answers_file_path> | --answer <single_answer> | --cluster <target_word> <at_turn>]? [--total]
   Simulate games using a strategy tree file. Can run for a specific answer or cluster only to check average turns for specific games.
 
- expected <strategyPath> : Compute expected 'game count by turn count' bar chart for strategy
+ expected [<play>] <strategyPath> : Compute expected 'game count by turn count' bar chart for strategy
+
+ <play> chooses the words to guess randomly once the strategy runs out:
+   random-answers : Only the remaining answers.
+   random-normal  : Any matching word you might think is an answer (answers.txt and valid-normal.txt).
+   random-valid   : Any matching valid word.
+   Planned guesses can always be any valid word.
 
  orders          : For a set of letter+position, show possible orders. (Uppercase green, lowercase yellow)
  best            : For a strategy tree and in-cluster word, show best choices after the strategy.
@@ -101,14 +107,11 @@ fn main() {
 
     match mode {
         "improve" => {
-            const USAGE: &str = "Usage: wordle improve [random-valid|random-answers] [--min <turns>] [--depth <turn>] [--shortlist <count>] [--budget N] [--output FILE] <startingGuesses>... | --strategy FILE | --finalists FILE";
+            const USAGE: &str = "Usage: wordle improve [random-valid|random-normal|random-answers] [--min <turns>] [--depth <turn>] [--shortlist <count>] [--choices N] [--letter-value <turns>] [--threads N] [--budget N] [--output FILE] <startingGuesses>... | --strategy FILE | --finalists FILE";
 
             // Choose which words to guess randomly once the strategy runs out.
-            let random_valid = match args.first() {
-                Some(&"random-answers") => { args = &args[1..]; false },
-                Some(&"random-valid") => { args = &args[1..]; true },
-                _ => true,
-            };
+            let mode = take_random_mode(&mut args).unwrap_or("random-valid");
+            let words = random_words(mode, set, &_answers, &_valid);
 
             fn usage() -> ! {
                 eprintln!("{USAGE}");
@@ -116,17 +119,18 @@ fn main() {
                 eprintln!("--output saves the winning tree to a new file. Budget mode considers all positive savings and defaults to two turns past the opening.");
                 eprintln!("Without a budget, --min defaults to 3 turns saved and --depth defaults to one turn past the opening.");
                 eprintln!("--shortlist defaults to 100 candidates above 256 matching words. Use 0 to score all guesses (expensive).");
+                eprintln!("--choices is how many replacements to try for the last starting guess in each situation. Only used with a budget. Defaults to 10.");
+                eprintln!("--letter-value is how many turns to give up for each new letter found. Defaults to 0, so letters only break ties.");
                 std::process::exit(1);
             }
 
             // Read options up to the first starting guess.
+            let mut options = budget::Options { mode, ..budget::Options::new(&words) };
             let mut minimum = None;
             let mut budget = None;
             let mut strategy = None;
             let mut finalists = None;
             let mut output = None;
-            let mut depth = None;
-            let mut shortlist = 100;
 
             while let Some(option) = args.first().filter(|s| s.starts_with("--")) {
                 if args.len() < 2 { usage(); }
@@ -137,13 +141,18 @@ fn main() {
                     "--strategy" => strategy = Some(args[1]),
                     "--finalists" => finalists = Some(args[1]),
                     "--output" => output = Some(args[1]),
-                    "--depth" => depth = Some(args[1].parse().unwrap_or_else(|_| usage())),
-                    "--shortlist" => shortlist = args[1].parse().unwrap_or_else(|_| usage()),
+                    "--depth" => options.depth = Some(args[1].parse().unwrap_or_else(|_| usage())),
+                    "--shortlist" => options.shortlist = args[1].parse().unwrap_or_else(|_| usage()),
+                    "--choices" => options.choices = args[1].parse().unwrap_or_else(|_| usage()),
+                    "--letter-value" => options.letter_value = args[1].parse().unwrap_or_else(|_| usage()),
+                    "--threads" => options.threads = args[1].parse().unwrap_or_else(|_| usage()),
                     _ => usage(),
                 }
 
                 args = &args[2..];
             }
+
+            if options.choices == 0 || options.threads == 0 || !options.letter_value.is_finite() || options.letter_value < 0.0 { usage(); }
 
             // Either compare complete strategies under a rule budget or show independent changes.
             if budget.is_some() || strategy.is_some() || finalists.is_some() {
@@ -157,14 +166,14 @@ fn main() {
                     _ => usage(),
                 };
 
-                let options = budget::Options { random_valid, budget: budget.unwrap_or(100), depth, shortlist };
+                options.budget = budget.unwrap_or(100);
                 run_budget(input, &options, output, &_answers, &_valid).unwrap_or_else(|error| {
                     eprintln!("Improve failed: {error}");
                     std::process::exit(1);
                 });
             } else {
                 let minimum = minimum.unwrap_or(scrappy::MIN_TOTAL_TURNS_IMPROVEMENT);
-                let depth = depth.unwrap_or(args.len() + 1);
+                let depth = options.depth.unwrap_or(args.len() + 1);
 
                 if output.is_some() || args.is_empty() || args.len() > 6 || depth < args.len() + 1 || depth > args.len() + 2
                     || !minimum.is_finite() || minimum < 0.0 {
@@ -172,7 +181,7 @@ fn main() {
                 }
 
                 let guesses = read_valid_guesses(args, &_valid, set);
-                println!("{}", scrappy::improve(&guesses, &_answers, &_valid, random_valid, depth, minimum, shortlist));
+                println!("{}", scrappy::improve(&guesses, &_answers, &_valid, minimum, &options));
             }
         }
 
@@ -238,7 +247,10 @@ fn main() {
             // Simulating for a set of games estimates how different strategies would've done in a real life sequence of time.
             // Simulating for one answer shows average turns over many plays when random guesses are involved in the game.
             // Simulating for a cluster shows how the strategy performs in a particular cluster (and whether the "total turns" computed for it by build is accurate)
-            const USAGE: &str = "Usage: wordle_v2 simulate <game_count> <tree_file_path> [--games <answers_file_path> | --answer <single_answer> | --cluster <target_word> <at_turn>]? [--total]";
+            const USAGE: &str = "Usage: wordle_v2 simulate [random-answers|random-normal|random-valid] <game_count> <tree_file_path> [--games <answers_file_path> | --answer <single_answer> | --cluster <target_word> <at_turn>]? [--total]";
+            let mode = take_random_mode(&mut args).unwrap_or("random-answers");
+            let mut words = random_words(mode, set, &_answers, &_valid);
+
             if args.len() < 2 {
                 println!("Not enough arguments.\n{}", USAGE);
                 return;
@@ -286,8 +298,11 @@ fn main() {
             let answer_count = game_answers.len();
             let answer_description = if answer_count <= 10 { format!("{{{}}}", game_answers.iter().map(|w| w.to_string()).collect::<Vec<String>>().join(", ")) } else { format!("({}, {})", game_answers.first().unwrap(), answer_count) };
 
-            println!("Simulating {game_count} games for {strategy_path} in {answer_description}:");
-            let average_turns = check::simulate(&_answers, &game_answers, &Vec::new(), game_count, &mut |g, t, a| player.choose(g, t, a), print);
+            // Games can include answers from another set.
+            words.extend(game_answers.iter().filter(|w| !words.contains(w)).copied().collect::<Vec<_>>());
+
+            println!("Simulating {game_count} {mode} games for {strategy_path} in {answer_description}:");
+            let average_turns = check::simulate(&_answers, &words, &game_answers, &Vec::new(), game_count, &mut |g, t, a| player.choose(g, t, a), print);
 
             let mut options = WordleTreeToStringOptions::default();
             options.show_average_turns = show_average_turns;
@@ -322,13 +337,15 @@ fn main() {
         }
 
         "expected" => {
+            let mode = take_random_mode(&mut args).unwrap_or("random-answers");
+            let words = random_words(mode, set, &_answers, &_valid);
+
             let strategy_path = args[0];
             let strategy_text = fs::read_to_string(&strategy_path).unwrap();
             let tree = WordleTree::parse(strategy_text.lines()).unwrap();
             let mut player = tree_player::TreePlayer::new(&tree);
 
-            // Pass &_valid as last argument to test random guessing of any valid word (vs only valid answers)
-            let result = single_use::expected(&mut player, &_answers, &_answers);
+            let result = single_use::expected(&mut player, &_answers, &_answers, &words);
             let mut game_sum = 0f64;
             let mut turn_sum = 0f64;
 
@@ -349,7 +366,7 @@ fn main() {
 
         "score" => {
             if args.len() < 2 {
-                eprintln!("Usage: wordle score [random-valid|random-answers|predicted] <startingGuesses>...");
+                eprintln!("Usage: wordle score [random-valid|random-normal|random-answers|predicted] <startingGuesses>...");
                 std::process::exit(1);
             }
 
@@ -357,12 +374,13 @@ fn main() {
             args = &args[1..];
 
             let scoring = parse_scoring(mode).unwrap_or_else(|| {
-                eprintln!("Unknown scoring mode '{mode}'. Choose random-valid, random-answers or predicted.");
+                eprintln!("Unknown scoring mode '{mode}'. Choose random-valid, random-normal, random-answers or predicted.");
                 std::process::exit(1);
             });
 
             let guesses = read_valid_guesses(args, &_valid, set);
-            let score = rank::score_opening(&_answers, &_valid, &guesses, scoring);
+            let words = random_words(mode, set, &_answers, &_valid);
+            let score = rank::score_opening(&_answers, &words, &guesses, scoring);
             let count = _answers.len() as f64;
             println!("{guesses:?} ({mode}, {} answers)", _answers.len());
             println!("Turns: {:.2} ({:.4} average)", score.turns, score.turns / count);
@@ -371,7 +389,7 @@ fn main() {
 
         "search" => {
             fn usage() -> ! {
-                eprintln!("Usage: wordle search [random-valid|random-answers|predicted] [--threads N] [--checkpoint PATH] [--after WORD] [--cutoff N] [--ratio R] <count> <startingGuesses>...");
+                eprintln!("Usage: wordle search [random-valid|random-normal|random-answers|predicted] [--threads N] [--checkpoint PATH] [--after WORD] [--cutoff N] [--ratio R] <count> <startingGuesses>...");
                 eprintln!("Defaults to random-valid and available CPUs. Repeat the command to resume a checkpoint.");
                 eprintln!("--after is inclusive. --cutoff and --ratio (0-1, per unit for multi-word searches) are heuristic and can miss winners.");
                 std::process::exit(1);
@@ -394,6 +412,9 @@ fn main() {
                 }
                 args = &args[2..];
             }
+            let normal = if options.scoring == rank::Scoring::RandomNormal { Some(random_words("random-normal", set, &_answers, &_valid)) } else { None };
+            options.normal = normal.as_ref();
+
             let count = args.first().and_then(|s| s.parse().ok()).unwrap_or_else(|| usage());
             let initial = read_valid_guesses(&args[1..], &_valid, set);
             let best = search::find_best(&_answers, &_valid, &initial, count, &options).unwrap_or_else(|error| {
@@ -524,8 +545,7 @@ fn run_budget(input: budget::Input, options: &budget::Options, output: Option<&s
         if Path::new(path).exists() { return Err(format!("{path} already exists. Choose a new output file.")); }
     }
 
-    let mode = if options.random_valid { "random-valid" } else { "random-answers" };
-    eprintln!("Optimizing {mode} with at most {} exceptions. Comparing the standard, existing rules and the best single change per situation.", options.budget);
+    eprintln!("Optimizing {} with at most {} exceptions. Comparing the standard, existing rules and up to {} changes per situation.", options.mode, options.budget, options.choices);
     if options.shortlist > 0 { eprintln!("Shortlisting {} guesses above 256 matching words.", options.shortlist); }
 
     let results = budget::compare(input, answers, valid, options, |opening, depth| {
@@ -556,9 +576,32 @@ fn run_budget(input: budget::Input, options: &budget::Options, output: Option<&s
 fn parse_scoring(mode: &str) -> Option<rank::Scoring> {
     match mode {
         "random-valid" => Some(rank::Scoring::RandomValid),
+        "random-normal" => Some(rank::Scoring::RandomNormal),
         "random-answers" => Some(rank::Scoring::RandomAnswers),
         "predicted" => Some(rank::Scoring::Predicted),
         _ => None,
+    }
+}
+
+/// Read the optional play style before the other arguments.
+fn take_random_mode<'a>(args: &mut &[&'a str]) -> Option<&'a str> {
+    let mode = args.first().copied().filter(|m| matches!(*m, "random-answers" | "random-normal" | "random-valid"))?;
+    *args = &args[1..];
+    Some(mode)
+}
+
+/// Choose the words to guess randomly. Always include the answers.
+fn random_words(mode: &str, set: &str, answers: &Vec<Word>, valid: &Vec<Word>) -> Vec<Word> {
+    match mode {
+        "random-valid" => valid.clone(),
+        "random-normal" => {
+            let mut words = Word::parse_file(&Path::new(&format!("../data/{set}/valid-normal.txt")));
+            words.extend(answers);
+            words.sort();
+            words.dedup();
+            words
+        },
+        _ => answers.clone(),
     }
 }
 

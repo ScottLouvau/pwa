@@ -11,6 +11,7 @@ pub struct Options<'a> {
     pub scoring: Scoring,
     pub threads: usize,
     pub checkpoint: Option<&'a Path>,
+    pub normal: Option<&'a Vec<Word>>,  // Words to guess randomly for RandomNormal, including every answer.
 
     // Optional filters on the new guesses. None of these change the random guess pool.
     pub after: Option<Word>,        // First candidate to include.
@@ -24,6 +25,7 @@ impl Default for Options<'_> {
             scoring: Scoring::RandomValid,
             threads: thread::available_parallelism().map_or(1, |n| n.get()),
             checkpoint: None,
+            normal: None,
             after: None,
             cutoff: 0.0,
             ratio: 0.0,
@@ -136,7 +138,7 @@ fn work_units(valid: &[Word], initial: &[Word], count: usize, options: &Options)
 
             // A single first word can leave many expensive pairs to score. Split these
             // into batches so other threads can help and progress can be saved sooner.
-            if count == 2 && options.scoring == Scoring::RandomValid {
+            if count == 2 && matches!(options.scoring, Scoring::RandomNormal | Scoring::RandomValid) {
                 for chunk in remaining.chunks(32) {
                     work.push(Work { first: Some(*first), options: chunk.to_vec() });
                 }
@@ -156,6 +158,13 @@ pub fn find_best(answers: &Vec<Word>, valid: &Vec<Word>, initial: &Vec<Word>, co
         !options.cutoff.is_finite() || options.cutoff < 0.0 || !(0.0..=1.0).contains(&options.ratio) {
         return Err(io::Error::other("Expected 1-6 total guesses, positive threads, nonnegative cutoff and ratio in 0..=1."));
     }
+
+    // Only the random guess pool changes between modes. Any valid word can be a planned guess.
+    let words = match options.scoring {
+        Scoring::RandomValid => valid,
+        Scoring::RandomNormal => options.normal.ok_or_else(|| io::Error::other("RandomNormal needs a list of normal words."))?,
+        _ => answers,
+    };
 
     // Unit indices are also checkpoint IDs. Rebuild them in the original order.
     let work = work_units(valid, initial, count, options);
@@ -180,7 +189,7 @@ pub fn find_best(answers: &Vec<Word>, valid: &Vec<Word>, initial: &Vec<Word>, co
 
     // With one word left, a cheap answer-only pass can put promising guesses first
     // and establish a single ratio cutoff before the expensive parallel scoring.
-    if count == 1 && (options.ratio > 0.0 || options.scoring == Scoring::RandomValid) {
+    if count == 1 && (options.ratio > 0.0 || matches!(options.scoring, Scoring::RandomNormal | Scoring::RandomValid)) {
         let prefix = prefix_responses(answers, initial);
         let mut sizes = HashMap::new();
         let mut counts = vec![0; work.len()];
@@ -208,7 +217,7 @@ pub fn find_best(answers: &Vec<Word>, valid: &Vec<Word>, initial: &Vec<Word>, co
     let search = Search {
         answers,
         answer_set: answers.iter().copied().collect(),
-        words: if options.scoring == Scoring::RandomValid { valid } else { answers },
+        words,
         initial,
         count,
         scoring: options.scoring,
@@ -439,13 +448,18 @@ mod tests {
         let answers = wv("digit, fight, might, tight, wight, crust, roast, roost, stork");
         let initial = wv("clint, soare, dumpy");
 
-        for scoring in [Scoring::Predicted, Scoring::RandomAnswers, Scoring::RandomValid] {
+        let mut normal = answers.clone();
+        normal.extend(wv("bight, dixit, pipit, qubit, timid, roots, torus"));
+
+        for scoring in [Scoring::Predicted, Scoring::RandomAnswers, Scoring::RandomNormal, Scoring::RandomValid] {
+            let words = if scoring == Scoring::RandomNormal { &normal } else { &valid };
+
             // Score each opening separately without using the search cutoffs or shared cache.
             let mut expected = Vec::new();
             for guess in &valid {
                 let mut guesses = initial.clone();
                 guesses.push(*guess);
-                let score = rank::score_opening(&answers, &valid, &guesses, scoring);
+                let score = rank::score_opening(&answers, words, &guesses, scoring);
                 expected.push(Opening { guesses, score });
             }
 
@@ -456,7 +470,7 @@ mod tests {
 
             // The order, tie breaks and scores should agree for any number of workers.
             for threads in [1, 4] {
-                let options = Options { scoring, threads, ..Options::default() };
+                let options = Options { scoring, threads, normal: Some(&normal), ..Options::default() };
                 assert_eq!(find_best(&answers, &valid, &initial, 1, &options).unwrap(), expected);
             }
         }

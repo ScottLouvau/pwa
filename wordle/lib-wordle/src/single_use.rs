@@ -319,12 +319,15 @@ pub fn worst_guesses(answers: &Vec<Word>, guesses: &Vec<Word>) -> Vec<(usize, Wo
 const LOSS_TURNS: usize = 7;
 
 // Compute the expected chart (number of games for each number of turns) for a given strategy across all answers
-pub fn expected(player: &mut TreePlayer, to_try: &Vec<Word>, answers: &Vec<Word>) -> [f64; 8] {    
+/// Find how many games to expect with each turn count.
+///  The strategy only depends on which 'answers' are left. Random guesses can be any of 'words', which must include them.
+pub fn expected(player: &mut TreePlayer, to_try: &Vec<Word>, answers: &Vec<Word>, words: &Vec<Word>) -> [f64; 8] {
     let mut game_count_by_turn_count: [f64; 8] = [0f64; 8];
 
     let mut turn;
     let mut guesses = Vec::new();
     let mut answers_left = Vec::with_capacity(answers.len());
+    let mut words_left = Vec::with_capacity(words.len());
     let mut constraint;
 
     for answer in to_try.iter() {
@@ -335,6 +338,8 @@ pub fn expected(player: &mut TreePlayer, to_try: &Vec<Word>, answers: &Vec<Word>
         guesses.clear();
         answers_left.clear();
         answers_left.extend(answers);
+        words_left.clear();
+        words_left.extend(words);
         constraint = Constraint::new();
 
         // Follow the strategy until random guessing is specified
@@ -347,7 +352,7 @@ pub fn expected(player: &mut TreePlayer, to_try: &Vec<Word>, answers: &Vec<Word>
 
                 // Clear all answers to indicate the game is done 
                 //  (distinct from the answer is the only remaining possible answer, where we'll use one more turn)
-                answers_left.clear();
+                words_left.clear();
                 break;
             }
 
@@ -358,11 +363,12 @@ pub fn expected(player: &mut TreePlayer, to_try: &Vec<Word>, answers: &Vec<Word>
             let response = Response::score(guess, *answer);
             constraint.add(guess, response);
             answers_left.retain(|a| constraint.matches(*a) && Response::score(guess, *a) == response);
+            words_left.retain(|a| constraint.matches(*a) && Response::score(guess, *a) == response);
 
-            if answers_left.len() == 1 { break; }
+            if words_left.len() == 1 { break; }
         }
 
-        expected_random_recurse(turn, *answer, &mut answers_left, 1f64, &mut game_count_by_turn_count);
+        expected_random_recurse(turn, *answer, &words_left, 1f64, &mut game_count_by_turn_count);
     }
 
     game_count_by_turn_count
@@ -496,7 +502,7 @@ mod tests {
         assert_float_absolute_eq!(result[5], 3f64 / 6f64); // FIBER > FIXER (1/3 x 1) or PIPER > FIXER (1/3 x 1/2)
         assert_float_absolute_eq!(result[6], 1f64 / 6f64); // PIPER > FIBER > FIXER (1/3 x 1/2)
 
-        let result = expected(&mut player, &vec![answer], &answers);
+        let result = expected(&mut player, &vec![answer], &answers, &answers);
         assert_float_absolute_eq!(result[4], 2f64 / 6f64); // FIXER first
         assert_float_absolute_eq!(result[5], 3f64 / 6f64); // FIBER > FIXER (1/3 x 1) or PIPER > FIXER (1/3 x 1/2)
         assert_float_absolute_eq!(result[6], 1f64 / 6f64); // PIPER > FIBER > FIXER (1/3 x 1/2)
@@ -514,9 +520,15 @@ mod tests {
         assert_float_absolute_eq!(result[5], 4f64 / 8f64); // FEWER > FEVER (1/4 x 1), others > FEVER first (2/4 x 1/2)
         assert_float_absolute_eq!(result[6], 2f64 / 8f64); // others > FEWER > FEVER (2/4 x 1/2)
 
-        let result = expected(&mut player, &vec![answer], &answers);
+        let result = expected(&mut player, &vec![answer], &answers, &answers);
         assert_float_absolute_eq!(result[4], 2f64 / 8f64); // FEVER first (1/4 x 1)
         assert_float_absolute_eq!(result[5], 4f64 / 8f64); // FEWER > FEVER (1/4 x 1), others > FEVER first (2/4 x 1/2)
         assert_float_absolute_eq!(result[6], 2f64 / 8f64); // others > FEWER > FEVER (2/4 x 1/2)
+
+        // CLINT ..i.. SOARE ...re RIVED, then either FIXER or a word which isn't an answer
+        let answer = w("fixer");
+        let result = expected(&mut player, &vec![answer], &vec![answer], &vec![w("fiber"), answer]);
+        assert_float_absolute_eq!(result[4], 1f64 / 2f64);
+        assert_float_absolute_eq!(result[5], 1f64 / 2f64);
     }
 }

@@ -2,10 +2,12 @@ use std::collections::HashMap;
 use rand::seq::SliceRandom;
 use crate::{word::Word, response::{Response, Constraint}, rank, cluster_vector::ClusterVector, wv_safe, wordle_tree::tree_player::TreePlayer, clubs::Clubs, bit_vector_slice::BitVectorSlice};
 
-pub fn simulate(answers: &Vec<Word>, game_answer_pool: &Vec<Word>, guesses: &Vec<Word>, game_count: usize, strategy: &mut dyn FnMut(&Vec<Word>, usize, &Vec<Word>) -> Option<Word>, print: bool) -> f64 {
+/// Play games following 'strategy' given the answers left. When it doesn't choose, guess randomly from
+/// the matching 'words', which must include the answers.
+pub fn simulate(answers: &Vec<Word>, words: &Vec<Word>, game_answer_pool: &Vec<Word>, guesses: &Vec<Word>, game_count: usize, strategy: &mut dyn FnMut(&Vec<Word>, usize, &Vec<Word>) -> Option<Word>, print: bool) -> f64 {
     // Use a faster implementation if we're only considering one answer repeatedly
     if game_answer_pool.len() == 1 {
-        return simulate_single(answers, game_answer_pool, game_answer_pool[0], game_count, strategy);
+        return simulate_single(answers, words, game_answer_pool, game_answer_pool[0], game_count, strategy);
     }
 
     let mut rng = rand::thread_rng();
@@ -23,6 +25,7 @@ pub fn simulate(answers: &Vec<Word>, game_answer_pool: &Vec<Word>, guesses: &Vec
         // Simulate the game
         let mut turn: usize = 0;
         let mut answers_left = answers.clone();
+        let mut words_left = words.clone();
         let mut constraint = Constraint::new();
     
         if print {
@@ -33,7 +36,7 @@ pub fn simulate(answers: &Vec<Word>, game_answer_pool: &Vec<Word>, guesses: &Vec
             turn += 1;
 
             // Choose a guess
-            let guess = strategy(guesses, turn, &answers_left).unwrap_or_else(|| *answers_left.choose(&mut rng).unwrap());
+            let guess = strategy(guesses, turn, &answers_left).unwrap_or_else(|| *words_left.choose(&mut rng).unwrap());
             
             // Score
             let response = Response::score(guess, answer);
@@ -41,6 +44,7 @@ pub fn simulate(answers: &Vec<Word>, game_answer_pool: &Vec<Word>, guesses: &Vec
     
             // Filter remaining answers
             answers_left.retain(|a| constraint.matches(*a) && Response::score(guess, *a) == response);
+            words_left.retain(|a| constraint.matches(*a) && Response::score(guess, *a) == response);
             let count_left = answers_left.len();
     
             if print { 
@@ -70,10 +74,11 @@ pub fn simulate(answers: &Vec<Word>, game_answer_pool: &Vec<Word>, guesses: &Vec
 }
 
 /// Simulate a single game many times with the same strategy
-pub fn simulate_single(answers: &Vec<Word>, valid: &Vec<Word>, answer: Word, game_count: usize, strategy: &mut dyn FnMut(&Vec<Word>, usize, &Vec<Word>) -> Option<Word>) -> f64 {
+pub fn simulate_single(answers: &Vec<Word>, words: &Vec<Word>, valid: &Vec<Word>, answer: Word, game_count: usize, strategy: &mut dyn FnMut(&Vec<Word>, usize, &Vec<Word>) -> Option<Word>) -> f64 {
     // Play the fixed strategy part of the game once
     let mut from_turn = 1;
     let mut from_answers = answers.clone();
+    let mut from_words = words.clone();
     
     while let Some(guess) = strategy(valid, from_turn, &from_answers) {
         //let _guess_text = guess.to_string();
@@ -87,6 +92,7 @@ pub fn simulate_single(answers: &Vec<Word>, valid: &Vec<Word>, answer: Word, gam
     
             // Filter remaining answers
             from_answers.retain(|a| Response::score(guess, *a) == response);
+            from_words.retain(|a| Response::score(guess, *a) == response);
         }
 
         if from_answers.len() == 0 { break; }
@@ -104,14 +110,14 @@ pub fn simulate_single(answers: &Vec<Word>, valid: &Vec<Word>, answer: Word, gam
     // Simulate the random part of each game
     for _game in 0..game_count {
         let mut turn: usize = from_turn - 1;
-        let mut answers_left = from_answers.clone();
+        let mut words_left = from_words.clone();
         let mut constraint = Constraint::new();
     
         loop {
             turn += 1;
 
             // Choose a guess
-            let guess = *answers_left.choose(&mut rng).unwrap();
+            let guess = *words_left.choose(&mut rng).unwrap();
             if guess == answer { break; }
             
             // Score
@@ -119,9 +125,9 @@ pub fn simulate_single(answers: &Vec<Word>, valid: &Vec<Word>, answer: Word, gam
             constraint.add(guess, response);
     
             // Filter remaining answers
-            answers_left.retain(|a| constraint.matches(*a) && Response::score(guess, *a) == response);
+            words_left.retain(|a| constraint.matches(*a) && Response::score(guess, *a) == response);
     
-            if answers_left.len() == 0 { break; }
+            if words_left.len() == 0 { break; }
         }
 
         total_turns += turn;
@@ -234,7 +240,7 @@ pub fn assess_and_simulate(guesses: Option<&str>, valid: &Vec<Word>, answers: &V
     }
 
     let simulate_answers = vec![answer];
-    let turns = simulate(&answers_to_use, &simulate_answers, &Vec::new(), simulate_game_count, &mut |g, t, a| player.choose(g, t, a), false);
+    let turns = simulate(&answers_to_use, &answers_to_use, &simulate_answers, &Vec::new(), simulate_game_count, &mut |g, t, a| player.choose(g, t, a), false);
 
     output += &assess(answer, guesses, valid, answers_to_use, &mut player);
 
