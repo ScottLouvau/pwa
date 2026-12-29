@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use rand::seq::SliceRandom;
+use rand::seq::IndexedRandom;
 use crate::{word::Word, response::{Response, Constraint}, rank, cluster_vector::ClusterVector, wv_safe, wordle_tree::tree_player::TreePlayer, clubs::Clubs, bit_vector_slice::BitVectorSlice};
 
 /// Play games following 'strategy' given the answers left. When it doesn't choose or only one or two words
@@ -10,7 +10,7 @@ pub fn simulate(answers: &Vec<Word>, words: &Vec<Word>, game_answer_pool: &Vec<W
         return simulate_single(answers, words, game_answer_pool, game_answer_pool[0], game_count, strategy);
     }
 
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut total_turns = 0;
 
     for _game in 0..game_count {
@@ -106,7 +106,7 @@ pub fn simulate_single(answers: &Vec<Word>, words: &Vec<Word>, valid: &Vec<Word>
         return from_turn as f64;
     }
 
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut total_turns = 0;
 
     // Simulate the random part of each game

@@ -1,9 +1,11 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
-use hyper::{Body, Request, Response, Server};
-use hyper::service::{make_service_fn, service_fn};
+use http_body_util::Full;
+use hyper::{body::{Bytes, Incoming}, service::service_fn, Request, Response};
+use hyper_util::{rt::{TokioExecutor, TokioIo}, server::conn::auto};
 use once_cell::sync::Lazy;
+use tokio::net::TcpListener;
 use lib_wordle::wordle_tree::{WordleTree, tree_player};
 use lib_wordle::{check, word::Word};
 
@@ -30,7 +32,7 @@ impl AppState {
 
 static APP_STATE: Lazy<AppState> = Lazy::new(|| { AppState::new() });
 
-async fn assess(req: Request<Body>) -> Result<Response<Body>, Infallible> {
+async fn assess(req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {
     if let Some(query) = req.uri().query() {
         let params = form_urlencoded::parse(query.as_bytes())
             .into_owned()
@@ -72,7 +74,7 @@ fn assess_inner(guesses: Option<&str>, valid: &Vec<Word>, answers: &Vec<Word>, w
     return check::assess_and_simulate(guesses, valid, answers, words, simulate_game_count, player);
 }
 
-async fn index(_req: Request<Body>) -> Result<Response<Body>, Infallible> {
+async fn index(_req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {
     // Return embedded index.html
     Ok(Response::builder()
         .header("Content-Type", "text/html; charset=utf-8")
@@ -100,7 +102,7 @@ async fn index(_req: Request<Body>) -> Result<Response<Body>, Infallible> {
     // }
 }
 
-async fn route(req: Request<Body>) -> Result<Response<Body>, Infallible> {
+async fn route(req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {
     match req.uri().path() {
         "/" => index(req).await,
         "/assess" => assess(req).await,
@@ -117,16 +119,25 @@ async fn main() {
     let addr = SocketAddr::from(([0, 0, 0, 0], 8080));
     println!("Starting on {addr:?}...");
 
+    let listener = TcpListener::bind(addr).await.unwrap();
 
-    let make_svc = make_service_fn(|_conn| async {
-        Ok::<_, Infallible>(service_fn(route))
-    });
+    loop {
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(e) => {
+                // Pause, so this doesn't spin if we're out of file handles
+                eprintln!("Server Error: {}", e);
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                continue;
+            }
+        };
 
-    let server = Server::bind(&addr).serve(make_svc);
-    //let server = server.with_graceful_shutdown(_shutdown_signal());
-
-    if let Err(e) = server.await {
-        eprintln!("Server Error: {}", e);
+        tokio::spawn(async move {
+            // Errors here are only for one connection (ex: the browser disconnected)
+            let _ = auto::Builder::new(TokioExecutor::new())
+                .serve_connection(TokioIo::new(stream), service_fn(route))
+                .await;
+        });
     }
 }
 
