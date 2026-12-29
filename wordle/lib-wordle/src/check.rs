@@ -138,6 +138,28 @@ pub fn simulate_single(answers: &Vec<Word>, words: &Vec<Word>, valid: &Vec<Word>
     (total_turns as f64) / (game_count as f64)
 }
 
+/// Find the exact average turns for the strategy to reach one answer, which must be in 'answers' and 'words'.
+///  This is what 'simulate_single' estimates by playing many games.
+pub fn expected_turns(player: &mut TreePlayer, answer: Word, answers: &Vec<Word>, words: &Vec<Word>) -> f64 {
+    let mut answers_left = answers.clone();
+    let mut words_left = words.clone();
+    let mut turn = 1;
+
+    // Follow the strategy until it's time to guess
+    while let Some(guess) = player.choose(&Vec::new(), turn, &answers_left) {
+        if guess == answer { return turn as f64; }
+
+        let response = Response::score(guess, answer);
+        answers_left.retain(|a| Response::score(guess, *a) == response);
+        words_left.retain(|a| Response::score(guess, *a) == response);
+
+        turn += 1;
+        if rank::guess_now(&words_left) { break; }
+    }
+
+    (turn - 1) as f64 + rank::random_turns_for(&words_left, &HashSet::from([answer]), &mut HashMap::new())
+}
+
 pub fn get_strategy(name: &str) -> fn(&Vec<Word>, usize, &Vec<Word>) -> Option<Word> {
     match name {
         "random"         => choose_standard,

@@ -10,6 +10,7 @@ pub mod letter_orders;
 pub mod parser;
 pub mod rank;
 pub mod response;
+pub mod review;
 pub mod scrappy;
 pub mod search;
 pub mod single_use;

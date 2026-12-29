@@ -4,6 +4,7 @@ use lib_wordle::{clubs::Clubs, letter_orders::LetterOrders, response::Response, 
 /*
    I used this code to improve my Wordle play.
    'assess' each day to see how my play compared to my planned strategy and the best possible moves for the situation.
+   'review' to assess a whole log of games together.
    
    'search' to look for optimized starting guesses.
    'build' to generate strategy files describing how I plan to play.
@@ -26,6 +27,11 @@ const USAGE: &str = "Usage: wordle_v2 <mode> [--set <wordSet>]? <args>...
    Assess play compared to a pre-planned strategy.
    Shows how many answers were left, the best guesses, and how the actual next guess compared.
    Simulates 10,000 games with the strategy for that answer to show expected turns to solve.
+
+ review [<play>] <strategyPath> <gameLogPath>
+   ex: review ../data/v13.txt ../game-log/v13.txt
+   Assess a whole log of games. Compares your turns to the strategy, lists where you didn't follow it,
+   totals your luck and errors, and lists every word you noted or guessed. See lib-wordle/src/review.rs for the log format.
 
  analyze <guessesWithOptionalResponses>
    ex: analyze soare gbbby clint (SOARE with green, black, black, black, yellow, then show all possible responses for CLINT...)
@@ -241,6 +247,33 @@ fn main() {
                 Ok(result) => println!("{}", result),
                 Err(e) => println!("{}", e),
             }
+        }
+
+        "review" => {
+            let (mode, words) = take_random_words(&mut args, set, &_answers, &_valid);
+
+            if args.len() != 2 {
+                eprintln!("Usage: wordle review [random-normal|random-valid|random-answers] <strategyPath> <gameLogPath>");
+                std::process::exit(1);
+            }
+
+            let read = |path: &str| fs::read_to_string(path).unwrap_or_else(|error| {
+                eprintln!("Review failed: {path}: {error}");
+                std::process::exit(1);
+            });
+
+            let tree = WordleTree::parse(read(args[0]).lines()).unwrap_or_else(|error| {
+                eprintln!("Review failed: {}: {error}", args[0]);
+                std::process::exit(1);
+            });
+            let mut player = tree_player::TreePlayer::new(&tree);
+
+            // Always sort noted words by the common list, whichever words are guessed randomly. Only 2315 has one.
+            let set = if Path::new(&format!("../data/{set}/valid-normal.txt")).exists() { set } else { "2315" };
+            let common = random_words("random-normal", set, &_answers, &_valid);
+            let result = review::review(&read(args[1]), &mut player, &_answers, &words, &_valid);
+            println!("Reviewing {} with {} ({mode}):\n", args[1], args[0]);
+            println!("{}", result.to_string(&common, &_valid));
         }
 
         "simulate" => {
