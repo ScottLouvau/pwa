@@ -3,6 +3,7 @@
 mkdir -p data
 cp ../data/v13.txt ./data/
 cp ../data/2315/valid.txt ./data/valid.txt
+cp ../data/2315/valid-normal.txt ./data/valid-normal.txt
 cp ../data/2315/answers.txt ./data/answers.txt
 
 cd ../bin-wordle-wasm

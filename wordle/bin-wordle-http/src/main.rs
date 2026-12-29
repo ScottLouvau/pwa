@@ -8,20 +8,23 @@ use lib_wordle::wordle_tree::{WordleTree, tree_player};
 use lib_wordle::{check, word::Word};
 
 static ANSWERS: &str = std::include_str!("../../data/2315/answers.txt");
+static NORMAL: &str = std::include_str!("../../data/2315/valid-normal.txt");
 static VALID: &str = std::include_str!("../../data/2315/valid.txt");
 static STRATEGY: &str = std::include_str!("../../data/v13.txt");
 static INDEX: &str = std::include_str!("../index.html");
 
 struct AppState {
     answers: Vec<Word>,
+    normal: Vec<Word>,
     valid: Vec<Word>,
 }
 
 impl AppState {
     fn new() -> AppState {
         let answers = Word::parse_lines(ANSWERS);
+        let normal = Word::parse_lines(NORMAL);
         let valid = Word::parse_lines(VALID);
-        AppState { answers, valid }
+        AppState { answers, normal, valid }
     }
 }
 
@@ -35,7 +38,7 @@ async fn assess(req: Request<Body>) -> Result<Response<Body>, Infallible> {
         
         let guesses = params.get("g").as_ref().map(|g| g.as_str());
 
-        match assess_inner(guesses, &APP_STATE.valid, &APP_STATE.answers) {
+        match assess_inner(guesses, &APP_STATE.valid, &APP_STATE.answers, &APP_STATE.normal) {
             Ok(result) => {
                 return Ok(Response::builder()
                     .header("Content-Type", "text/plain; charset=utf-8")
@@ -60,13 +63,13 @@ async fn assess(req: Request<Body>) -> Result<Response<Body>, Infallible> {
     )
 }
 
-fn assess_inner(guesses: Option<&str>, valid: &Vec<Word>, answers: &Vec<Word>) -> Result<String, String> {
+fn assess_inner(guesses: Option<&str>, valid: &Vec<Word>, answers: &Vec<Word>, words: &Vec<Word>) -> Result<String, String> {
     let simulate_game_count = 10000;
 
     let tree = WordleTree::parse(STRATEGY.lines())?;
     let player = tree_player::TreePlayer::new(&tree);
 
-    return check::assess_and_simulate(guesses, valid, answers, simulate_game_count, player);
+    return check::assess_and_simulate(guesses, valid, answers, words, simulate_game_count, player);
 }
 
 async fn index(_req: Request<Body>) -> Result<Response<Body>, Infallible> {

@@ -365,7 +365,7 @@ pub fn expected(player: &mut TreePlayer, to_try: &Vec<Word>, answers: &Vec<Word>
             answers_left.retain(|a| constraint.matches(*a) && Response::score(guess, *a) == response);
             words_left.retain(|a| constraint.matches(*a) && Response::score(guess, *a) == response);
 
-            if words_left.len() == 1 { break; }
+            if rank::guess_now(&words_left) { break; }
         }
 
         expected_random_recurse(turn, *answer, &words_left, 1f64, &mut game_count_by_turn_count);
@@ -525,10 +525,10 @@ mod tests {
         assert_float_absolute_eq!(result[5], 4f64 / 8f64); // FEWER > FEVER (1/4 x 1), others > FEVER first (2/4 x 1/2)
         assert_float_absolute_eq!(result[6], 2f64 / 8f64); // others > FEWER > FEVER (2/4 x 1/2)
 
-        // CLINT ..i.. SOARE ...re RIVED, then either FIXER or a word which isn't an answer
+        // CLINT, then either FIXER or a word which isn't an answer
         let answer = w("fixer");
         let result = expected(&mut player, &vec![answer], &vec![answer], &vec![w("fiber"), answer]);
-        assert_float_absolute_eq!(result[4], 1f64 / 2f64);
-        assert_float_absolute_eq!(result[5], 1f64 / 2f64);
+        assert_float_absolute_eq!(result[2], 1f64 / 2f64);
+        assert_float_absolute_eq!(result[3], 1f64 / 2f64);
     }
 }

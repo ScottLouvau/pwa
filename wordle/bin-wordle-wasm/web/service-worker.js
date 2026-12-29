@@ -1,4 +1,4 @@
-const CACHE_VERSION = "v2";
+const CACHE_VERSION = "v3";
 const CACHE_PREFIX = "wordle-wasm";
 
 const CACHE_NAME = `${CACHE_PREFIX}-${CACHE_VERSION}`;
@@ -9,6 +9,7 @@ const CACHE_URLS = [
     "./data/v13.txt",
     "./data/answers.txt",
     "./data/valid.txt",
+    "./data/valid-normal.txt",
     "./pkg/wordle_wasm_bg.wasm",
     "./pkg/wordle_wasm.js",
 ];

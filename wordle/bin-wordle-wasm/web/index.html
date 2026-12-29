@@ -39,6 +39,7 @@
       let strategy = "";
       let answers = "";
       let valid = "";
+      let normal = "";
 
       let wordle;
 
@@ -67,7 +68,13 @@
             valid = text;
           });
 
-          wordle = Wordle.new(valid, answers, strategy);
+        await fetch("./data/valid-normal.txt")
+          .then((response) => response.text())
+          .then((text) => {
+            normal = text;
+          });
+
+          wordle = Wordle.new(valid, answers, strategy, normal);
       }
       
       async function analyze() {

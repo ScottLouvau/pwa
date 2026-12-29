@@ -23,8 +23,9 @@ pub(super) fn open(path: &Path, answers: &[Word], valid: &[Word], initial: &[Wor
     let mut signature = fingerprint((answers, valid, initial, count, options.after,
         options.cutoff.to_bits(), options.ratio.to_bits(), done.len()));
     if options.scoring == Scoring::RandomNormal { signature = fingerprint((signature, options.normal)); }
+    if options.budget.is_some() { signature = fingerprint((signature, options.budget, options.keep)); }
 
-    let header = format!("wordle-search-v1 {:?} {signature:016x}\n", options.scoring);
+    let header = format!("wordle-search-v2 {:?} {signature:016x}\n", options.scoring);
 
     // Only one search may append to this file. Keep the lock until the search finishes.
     let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;

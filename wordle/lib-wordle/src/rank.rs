@@ -142,14 +142,23 @@ pub struct Score {
     pub letters_found: usize,
 }
 
-/// Play the fixed guesses until solved, then score the random continuation.
+/// With only one or two matching words left, always guess one instead of following the strategy.
+/// The words must include everything the player might guess, not only the answers.
+pub fn guess_now(words: &Vec<Word>) -> bool {
+    words.len() <= 2
+}
+
+/// Play the fixed guesses until solved or few enough words are left, then score the random continuation.
 /// Count each distinct answer letter revealed during the opening once per game.
 /// For RandomNormal and RandomValid, 'words' are the ones to guess randomly.
 pub fn score_opening(answers: &Vec<Word>, words: &Vec<Word>, guesses: &Vec<Word>, scoring: Scoring) -> Score {
-    let mut score = score_fixed(answers, guesses);
+    let answer_set: HashSet<Word> = answers.iter().copied().collect();
     // split omits wins, including valid guesses that aren't answers.
     let words = if matches!(scoring, Scoring::RandomNormal | Scoring::RandomValid) { words } else { answers };
-    let mut clusters = vec![words.clone()];
+    let early = early_games(words, &answer_set, guesses);
+    let mut score = score_fixed(answers, guesses, &early);
+
+    let mut clusters = vec![words.iter().copied().filter(|w| !early.iter().any(|e| e.word == *w)).collect::<Vec<_>>()];
     let mut map = HashMap::new();
     for guess in guesses {
         let mut next = Vec::new();
@@ -167,18 +176,60 @@ pub fn score_opening(answers: &Vec<Word>, words: &Vec<Word>, guesses: &Vec<Word>
         }
         score.turns += cv.total_turns_predicted() as f64;
     } else {
-        let answers: HashSet<Word> = answers.iter().copied().collect();
         let remaining = clusters.into_iter().map(|words| {
-            let count = words.iter().filter(|w| answers.contains(*w)).count();
+            let count = words.iter().filter(|w| answer_set.contains(*w)).count();
             (count, words)
         }).collect();
-        score.turns += score_remaining(remaining, &answers, f64::INFINITY, &mut HashMap::new()).unwrap();
+        score.turns += score_remaining(remaining, &answer_set, f64::INFINITY, &mut HashMap::new()).unwrap();
     }
 
     score
 }
 
-pub(crate) fn score_fixed(answers: &[Word], guesses: &[Word]) -> Score {
+/// A word left when it was time to guess before all of the fixed guesses were played.
+pub(crate) struct EarlyGame {
+    pub word: Word,
+    pub is_answer: bool,
+    pub turns: f64,                // Total turns, including the fixed guesses played.
+    letters_found: usize,
+}
+
+/// Find the games which stop following the fixed guesses early. Every matching word stops together.
+pub(crate) fn early_games(words: &[Word], answers: &HashSet<Word>, guesses: &[Word]) -> Vec<EarlyGame> {
+    let mut result = Vec::new();
+    let mut clusters = vec![words.to_vec()];
+    let mut map = HashMap::new();
+    let mut letters = 0;
+
+    for (i, guess) in guesses.iter().take(guesses.len().saturating_sub(1)).enumerate() {
+        letters |= guess.letters_in_word();
+
+        let mut next = Vec::new();
+        for cluster in clusters {
+            split(&cluster, *guess, &mut map);
+            for (_, cluster) in map.drain() {
+                if !guess_now(&cluster) { next.push(cluster); continue; }
+
+                let turns = (i + 1) as f64 + (cluster.len() + 1) as f64 / 2.0;
+                result.extend(cluster.iter().map(|w| EarlyGame {
+                    word: *w,
+                    is_answer: answers.contains(w),
+                    turns,
+                    letters_found: (letters & w.letters_in_word()).count_ones() as usize,
+                }));
+            }
+        }
+
+        clusters = next;
+    }
+
+    // Add up turns in the same order every time.
+    result.sort_unstable_by_key(|e| e.word);
+    result
+}
+
+pub(crate) fn score_fixed(answers: &[Word], guesses: &[Word], early: &[EarlyGame]) -> Score {
+    let fixed_turns = |answer: &Word| guesses.iter().position(|g| g == answer).map_or(guesses.len(), |i| i + 1) as f64;
     let mut score = Score { turns: 0.0, letters_found: 0 };
     let mut letters = 0;
     for guess in guesses {
@@ -186,9 +237,14 @@ pub(crate) fn score_fixed(answers: &[Word], guesses: &[Word]) -> Score {
     }
 
     for answer in answers {
-        let turns = guesses.iter().position(|g| g == answer).map_or(guesses.len(), |i| i + 1);
-        score.turns += turns as f64;
+        score.turns += fixed_turns(answer);
         score.letters_found += (letters & answer.letters_in_word()).count_ones() as usize;
+    }
+
+    // Replace the totals for games which didn't play all of the fixed guesses.
+    for game in early.iter().filter(|e| e.is_answer) {
+        score.turns += game.turns - fixed_turns(&game.word);
+        score.letters_found -= (letters & game.word.letters_in_word()).count_ones() as usize - game.letters_found;
     }
 
     score
@@ -253,32 +309,8 @@ pub(crate) fn random_turns_for(words: &Vec<Word>, answers: &HashSet<Word>, cache
 }
 
 pub fn total_turns_random(cluster: &Vec<Word>) -> f64 {
-    if cluster.len() == 1 {
-        // Singles will be guessed the next turn
-        1.0
-    } else if cluster.len() == 2 {
-        // A pair will take 1 + 2 = 3 total turns to guess.
-        3.0
-    } else {
-        let mut total = 0.0;
-
-        // For larger clusters, consider each possible next guess
-        let mut map: HashMap<Response, Vec<Word>> = HashMap::new();
-
-        for guess in cluster.iter() {
-            // Build a map of the clusters after this next guess
-            split(cluster, *guess, &mut map);
-
-            // Add up the remaining turns needed for each subcluster
-            for (_, subcluster) in map.iter() {
-                total += total_turns_random(subcluster);
-            }
-        }
-
-        // Turns is one per item (it might be guessed first) plus the each subcluster total times the odds the subcluster occurs 
-        //  (only when 'guess' from 'cluster' was the next guess)
-        (cluster.len() as f64) + (total / (cluster.len() as f64))
-    }
+    let answers = cluster.iter().copied().collect();
+    random_turns_for(cluster, &answers, &mut HashMap::new())
 }
 
 pub fn total_turns_random_map<T>(clusters: &HashMap<T, Vec<Word>>) -> usize {
@@ -443,8 +475,10 @@ mod tests {
         let guesses = wv("civic, civil");
         for mode in [Scoring::Predicted, Scoring::RandomAnswers, Scoring::RandomValid] {
             let score = score_opening(&answers, &answers, &guesses, mode);
-            assert_eq!(score.turns, 1.0 + 2.0 + 3.0);
-            assert_eq!(score.letters_found, 3 + 4 + 2);
+
+            // CIVIC leaves CIVIL and VIVID in different clusters, so guess each on turn two.
+            assert_eq!(score.turns, 1.0 + 2.0 + 2.0);
+            assert_eq!(score.letters_found, 3 + 3 + 2);
         }
     }
 
@@ -453,8 +487,10 @@ mod tests {
         let answers = wv("crust");
         let valid = wv("clint, soare, crust, curst, lying");
         let guesses = wv("clint, soare");
-        assert_eq!(score_opening(&answers, &valid, &guesses, Scoring::RandomAnswers).turns, 3.0);
-        assert_eq!(score_opening(&answers, &valid, &guesses, Scoring::RandomValid).turns, 3.5);
+
+        // CLINT leaves one or two words, so guess right away instead of playing SOARE.
+        assert_eq!(score_opening(&answers, &valid, &guesses, Scoring::RandomAnswers).turns, 2.0);
+        assert_eq!(score_opening(&answers, &valid, &guesses, Scoring::RandomValid).turns, 2.5);
     }
 
     #[test]
@@ -484,12 +520,37 @@ mod tests {
         let answers = Word::parse_file(Path::new("../data/2315/answers.txt"));
         let valid = Word::parse_file(Path::new("../data/2315/valid.txt"));
         let guesses = wv("clint, soare");
-        // Neither guess is an answer. All games use both starting guesses.
+        // Neither guess is an answer, but some games leave one or two words after CLINT.
         let score = score_opening(&answers, &valid, &guesses, Scoring::RandomValid);
-        assert!((score.turns - 10154.27048678607).abs() < 0.000001);
-        assert_eq!(score.letters_found, 7053);
+        assert!((score.turns - 10144.770486786074).abs() < 0.000001);
+        assert_eq!(score.letters_found, 7033);
         let score = score_opening(&answers, &valid, &guesses, Scoring::RandomAnswers);
-        assert!((score.turns - 8594.510664905934).abs() < 0.000001);
+        assert!((score.turns - 8557.510664905943).abs() < 0.000001);
+    }
+
+    // Add up the turns for every next guess without Clubs or a cache.
+    fn slow_random_turns(cluster: &Vec<Word>) -> f64 {
+        if cluster.len() <= 2 { return if cluster.len() == 1 { 1.0 } else { 3.0 }; }
+
+        let mut total = 0.0;
+        for guess in cluster {
+            let mut map = HashMap::new();
+            super::split(cluster, *guess, &mut map);
+            total += map.values().map(slow_random_turns).sum::<f64>();
+        }
+
+        cluster.len() as f64 + total / cluster.len() as f64
+    }
+
+    #[test]
+    fn random_turns_match_slow_version() {
+        let answers = Word::parse_file(Path::new("../data/2315/answers.txt"));
+        let mut map = HashMap::new();
+        super::split(&answers, w("trace"), &mut map);
+
+        for cluster in map.values().filter(|c| c.len() < 40) {
+            assert!((super::total_turns_random(cluster) - slow_random_turns(cluster)).abs() < 1e-9);
+        }
     }
 
     #[test]

@@ -7,6 +7,7 @@ wasm-pack build --target web
 mkdir -p $DEST/data
 cp "../data/2315/answers.txt" "$DEST/data/answers.txt"
 cp "../data/2315/valid.txt" "$DEST/data/valid.txt"
+cp "../data/2315/valid-normal.txt" "$DEST/data/valid-normal.txt"
 cp "../data/v13.txt" "$DEST/data/v13.txt"
 
 mkdir -p $DEST/pkg

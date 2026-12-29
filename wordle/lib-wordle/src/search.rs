@@ -1,6 +1,7 @@
 use crate::{rank::{self, Score, Scoring}, response::{Response, ResponseSet}, word::Word};
-use std::{collections::{HashMap, HashSet}, io, path::Path, sync::{atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed}, mpsc}, thread};
+use std::{collections::{HashMap, HashSet}, fs::File, io, path::Path, sync::{atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed}, mpsc}, thread};
 
+mod budgeted;
 mod checkpoint;
 
 const BEST_COUNT: usize = 20;
@@ -11,6 +12,8 @@ pub struct Options<'a> {
     pub scoring: Scoring,
     pub threads: usize,
     pub checkpoint: Option<&'a Path>,
+    pub budget: Option<usize>,          // Rank two word openings with this many exceptions instead of none.
+    pub keep: usize,                    // With a budget, how many openings to score after estimating the rest.
     pub normal: Option<&'a Vec<Word>>,  // Words to guess randomly for RandomNormal, including every answer.
 
     // Optional filters on the new guesses. None of these change the random guess pool.
@@ -25,6 +28,8 @@ impl Default for Options<'_> {
             scoring: Scoring::RandomValid,
             threads: thread::available_parallelism().map_or(1, |n| n.get()),
             checkpoint: None,
+            budget: None,
+            keep: 100,
             normal: None,
             after: None,
             cutoff: 0.0,
@@ -166,19 +171,23 @@ pub fn find_best(answers: &Vec<Word>, valid: &Vec<Word>, initial: &Vec<Word>, co
         _ => answers,
     };
 
+    if let Some(budget) = options.budget {
+        return budgeted::find_best(answers, valid, initial, count, words, budget, options);
+    }
+
     // Unit indices are also checkpoint IDs. Rebuild them in the original order.
     let work = work_units(valid, initial, count, options);
     let mut results = Results::default();
     let mut done = vec![false; work.len()];
 
     // Recover completed units and their best guesses before assigning work.
-    let mut file = match options.checkpoint {
+    let file = match options.checkpoint {
         Some(path) => Some(checkpoint::open(path, answers, valid, initial, count, options, &mut done, &mut results)?),
         None => None,
     };
 
     let mut pending: Vec<usize> = (0..work.len()).filter(|i| !done[*i]).collect();
-    let mut completed = work.len() - pending.len();
+    let completed = work.len() - pending.len();
     let threads = options.threads.min(pending.len());
 
     eprintln!("Finding {count} after {initial:?} ({:?}). {completed}/{} units complete, {threads} threads.", options.scoring, work.len());
@@ -227,6 +236,17 @@ pub fn find_best(answers: &Vec<Word>, valid: &Vec<Word>, initial: &Vec<Word>, co
         limit: AtomicU64::new(results.limit().to_bits()),
     };
 
+    let run = |id: usize, cache: &mut _| search.run(&work[id], cache);
+    run_units(&pending, work.len(), threads, file, results, run, |results| {
+        search.limit.store(results.limit().to_bits(), Relaxed);
+    })
+}
+
+/// Run the pending units on several threads, saving each one as it finishes.
+fn run_units(pending: &[usize], total: usize, threads: usize, mut file: Option<File>, mut results: Results,
+    run: impl Fn(usize, &mut HashMap<Vec<Word>, f64>) -> Results + Sync, merged: impl Fn(&Results)) -> io::Result<Vec<Opening>> {
+    let mut completed = total - pending.len();
+
     // Only the coordinator updates the global winners and writes complete units.
     let next = AtomicUsize::new(0);
     thread::scope(|scope| -> io::Result<()> {
@@ -235,13 +255,13 @@ pub fn find_best(answers: &Vec<Word>, valid: &Vec<Word>, initial: &Vec<Word>, co
         // Each thread keeps its own cache and takes another unit as soon as it finishes.
         for _ in 0..threads {
             let send = send.clone();
-            let (next, pending, search, work) = (&next, &pending, &search, &work);
+            let (next, run) = (&next, &run);
 
             scope.spawn(move || {
                 let mut cache = HashMap::new();
 
                 while let Some(&id) = pending.get(next.fetch_add(1, Relaxed)) {
-                    let unit = search.run(&work[id], &mut cache);
+                    let unit = run(id, &mut cache);
                     if send.send((id, unit)).is_err() { break; }
                 }
             });
@@ -257,11 +277,11 @@ pub fn find_best(answers: &Vec<Word>, valid: &Vec<Word>, initial: &Vec<Word>, co
 
             // A worker reading an older limit may score extra guesses, but can't miss a winner.
             results.merge(unit);
-            search.limit.store(results.limit().to_bits(), Relaxed);
+            merged(&results);
 
             completed += 1;
-            if completed % (work.len() / 100).max(1) == 0 || completed == work.len() {
-                eprintln!("{completed}/{} units, {} scored.", work.len(), results.ranked);
+            if completed % (total / 100).max(1) == 0 || completed == total {
+                eprintln!("{completed}/{total} units, {} scored.", results.ranked);
             }
         }
 
@@ -343,6 +363,10 @@ impl Search<'_> {
         let mut sizes = HashMap::new();
         let mut clusters = HashMap::new();
 
+        // Few openings share the guesses before the last one after ordering, except when adding one guess.
+        let mut early = Vec::new();
+        let mut early_opening = Vec::new();
+
         // First count the answer clusters. Avoid splitting the full dictionary for guesses below the cutoff.
         for guess in candidates {
             let count = count_clusters(&answers, self.answers.len(), *guess, &mut sizes) as f64;
@@ -355,13 +379,33 @@ impl Search<'_> {
             opening.push(*guess);
             opening[self.initial.len()..].sort_unstable_by_key(|w| (!self.answer_set.contains(w), *w));
 
-            let mut score = rank::score_fixed(self.answers, &opening);
+            // Find the games which leave few enough words to guess before the last opening guess.
+            let last = opening.len() - 1;
+            if early_opening != opening[..last] {
+                early = rank::early_games(self.words, &self.answer_set, &opening);
+                early_opening = opening[..last].to_vec();
+            }
+
+            let mut score = rank::score_fixed(self.answers, &opening, &early);
 
             // Either the local or the overall top N can rule this guess out. A tie can still win on letters.
             let limit = f64::from_bits(self.limit.load(Relaxed)).min(results.limit());
 
+            // Those games are already scored, so remove them from the clusters after the last guess.
+            let early_key = |word: Word| {
+                let mut key = ResponseSet::new();
+                for guess in guesses.iter().chain([guess]) { key.push(Response::score(*guess, word)); }
+                key
+            };
+
             // The quick estimate only needs the number of answers in each cluster.
             if self.scoring == Scoring::Predicted {
+                for game in early.iter().filter(|e| !opening.contains(&e.word)) {
+                    let key = early_key(game.word);
+                    *sizes.get_mut(&key).unwrap() -= 1;
+                    if sizes[&key] == 0 { sizes.remove(&key); }
+                }
+
                 score.turns += crate::cluster_vector::ClusterVector::from_counts(&sizes).total_turns_predicted() as f64;
             } else {
                 // For exact scoring, group the possible random guesses by response.
@@ -373,6 +417,13 @@ impl Search<'_> {
                     key.push(Response::score(*guess, word));
                     if let Some(&count) = sizes.get(&key) {
                         clusters.entry(key).or_insert_with(|| (count, Vec::new())).1.push(word);
+                    }
+                }
+
+                for game in early.iter().filter(|e| !opening.contains(&e.word)) {
+                    if let Some((count, words)) = clusters.get_mut(&early_key(game.word)) {
+                        words.retain(|w| *w != game.word);
+                        if game.is_answer { *count -= 1; }
                     }
                 }
 
@@ -408,9 +459,8 @@ mod tests {
         let best = find_best(&answers, &guesses, &Vec::new(), 2, &options).unwrap();
         assert_eq!(best[0].guesses, wv("parse, clint"));
 
-        // The old 3922 included a spurious singleton for PARSE. Winning on turn one
-        // removes both that continuation and the second fixed guess for that game.
-        assert_eq!(best[0].score.turns as usize, 3922 + 2 * answers.len() - 2);
+        // This matches simulated games. Some stop to guess before CLINT.
+        assert_eq!(best[0].score.turns as usize, 8494);
         assert_eq!(best[0].score, rank::score_opening(&answers, &guesses, &best[0].guesses, options.scoring));
     }
 
@@ -439,7 +489,7 @@ mod tests {
         // Only SOARE is a candidate, but CRUST and CURST are still possible random guesses.
         let best = find_best(&answers, &valid, &wv("clint"), 1, &options).unwrap();
         assert_eq!(best.len(), 1);
-        assert_eq!(best[0].score.turns, 3.5);
+        assert_eq!(best[0].score.turns, 2.5);
     }
 
     #[test]

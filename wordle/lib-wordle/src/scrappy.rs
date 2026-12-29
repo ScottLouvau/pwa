@@ -129,12 +129,15 @@ pub fn improve(guesses: &Vec<Word>, answers: &Vec<Word>, valid: &Vec<Word>, mini
 
     // Find answer-bearing situations before the last standard guess. Keep valid-only
     // words in each situation, but remove games already won by earlier guesses.
+    // Skip situations with only one or two words left. The player always guesses those.
     let mut by_answer = HashMap::new();
     let mut by_word = HashMap::new();
     rank::split_all(answers, &prefix, ResponseSet::new(), &mut by_answer);
     rank::split_all(words, &prefix, ResponseSet::new(), &mut by_word);
 
-    let situations: Vec<_> = by_answer.into_iter().filter(|(_, cluster)| !prefix.contains(&cluster[0])).collect();
+    let situations: Vec<_> = by_answer.into_iter().filter(|(responses, cluster)| {
+        !prefix.contains(&cluster[0]) && !rank::guess_now(&by_word[responses])
+    }).collect();
     let changes = parallel(&situations, options.threads, |(responses, _)| by_word[responses].len(), |(responses, cluster)| {
         let mut replacements = Vec::new();
         let mut additions = Vec::new();
@@ -150,6 +153,8 @@ pub fn improve(guesses: &Vec<Word>, answers: &Vec<Word>, valid: &Vec<Word>, mini
 
         // Keep the standard guess and see when an extra planned guess would help.
         for (child, matching) in children(cluster, possible, last) {
+            if rank::guess_now(&matching) { continue; }
+
             let addition = best_change(&child, &matching, valid, guesses, None, options, 1);
 
             // If the extra guess helps, see which of its responses justify a follow-up.
@@ -158,6 +163,8 @@ pub fn improve(guesses: &Vec<Word>, answers: &Vec<Word>, valid: &Vec<Word>, mini
                 extended.push(addition.guess);
 
                 for (next, remaining) in children(&child, &matching, addition.guess) {
+                    if rank::guess_now(&remaining) { continue; }
+
                     let mut item = best_change(&next, &remaining, valid, &extended, None, options, 1);
 
                     // Include the extra guess just before its response in the report.
@@ -462,12 +469,14 @@ mod tests {
     #[test]
     fn replacement_and_early_wins() {
         let answers = wv("clint, crust");
-        let valid = wv("clint, soare, curst, crust");
+        let valid = wv("clint, soare, covet, curst, crust");
 
-        // CLINT wins immediately. Only the CRUST game can benefit from a second or third guess.
+        // CLINT wins immediately. Only the CRUST game can benefit from a second guess.
         let result = improve(&wv("clint, soare"), &answers, &valid, 0.0, &budget::Options { shortlist: 0, ..budget::Options::new(&valid) });
-        assert!(result.contains("1.50    1     2   2.50 ->  1.00  crust  C...T"));
-        assert!(result.contains("0.50    1     2   1.50 ->  1.00  crust  C...T s..r."));
+        assert!(result.contains("1.50    1     3   2.50 ->  1.00  crust  C...T"));
+
+        // SOARE leaves two words, so guess one of them without a rule.
+        assert!(!result.contains("C...T s..r."));
         assert!(!result.contains("CLINT"));
 
         let result = improve(&wv("clint, crust"), &answers, &valid, 0.0, &budget::Options { shortlist: 0, ..budget::Options::new(&answers) });

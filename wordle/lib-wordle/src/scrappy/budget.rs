@@ -26,6 +26,7 @@ pub struct Options<'a> {
     pub shortlist: usize,          // Guesses to score in large clusters. Zero tries them all.
     pub choices: usize,            // Replacements to try for the last standard guess in each situation.
     pub letter_value: f64,         // Turns to give up for each new letter found.
+    pub word_cost: f64,            // Turns to give up for each word which no longer needs to be learned.
     pub threads: usize,
 }
 
@@ -33,12 +34,13 @@ impl Options<'_> {
     pub fn new(words: &Vec<Word>) -> Options<'_> {
         Options {
             words,
-            mode: "random-valid",
+            mode: "random-normal",
             budget: 100,
             depth: None,
             shortlist: 100,
             choices: 10,
             letter_value: 0.0,
+            word_cost: 0.0,
             threads: thread::available_parallelism().map_or(1, |n| n.get()),
         }
     }
@@ -46,6 +48,7 @@ impl Options<'_> {
 
 pub struct ResultPlan {
     pub score: Score,              // Turns and letters found by the selected strategy.
+    pub words: usize,              // Different words to learn, besides the opening.
     pub report: String,            // Changes to make and savings at smaller budgets.
     pub strategy: String,          // Tree in the format used by 'assess' and 'simulate'.
 }
@@ -96,9 +99,9 @@ pub fn compare(input: Input, answers: &Vec<Word>, valid: &Vec<Word>, options: &O
         results.push((guesses, plan));
     }
 
-    // Rank by turns after applying exceptions, less any credit for letters. Break ties by letters found, then alphabetically.
-    let cost = |score: &Score| score.turns - options.letter_value * score.letters_found as f64;
-    results.sort_by(|(a, l), (b, r)| cost(&l.score).total_cmp(&cost(&r.score))
+    // Rank by turns after applying exceptions, less any credit for letters and plus any cost for words. Break ties by letters found, then alphabetically.
+    let cost = |plan: &ResultPlan| plan.score.turns - options.letter_value * plan.score.letters_found as f64 + options.word_cost * plan.words as f64;
+    results.sort_by(|(a, l), (b, r)| cost(l).total_cmp(&cost(r))
         .then_with(|| r.score.letters_found.cmp(&l.score.letters_found))
         .then_with(|| a.cmp(b)));
 
@@ -220,7 +223,11 @@ impl Optimizer<'_> {
     // Score the actual tree, independent of stored estimates. Recompute node
     // statistics so the exported strategy can be read by assess and simulate.
     fn replay(&self, tree: &mut WordleTree, answers: &Vec<Word>, words: &Vec<Word>, path: &mut Path) -> Plan {
+        // With one or two words left, guess one instead of playing the tree. This doesn't cost a rule.
+        let guess_now = !path.is_empty() && rank::guess_now(words);
+
         let mut result = match tree.next_guess {
+            _ if guess_now => self.random(words),
             Random => self.random(words),
             Specific(guess) => {
                 let mut result = planned(guess, answers, path, self.options.letter_value);
@@ -246,7 +253,7 @@ impl Optimizer<'_> {
         };
 
         // Count a skip if the opening still called for another specific guess.
-        if tree.next_guess != self.default_guess(path) {
+        if !guess_now && tree.next_guess != self.default_guess(path) {
             result.rules.push(Rule { path: path.clone(), guess: tree.next_guess });
         }
 
@@ -267,6 +274,8 @@ impl Optimizer<'_> {
     }
 
     fn plans(&self, tree: Option<&WordleTree>, answers: &Vec<Word>, words: &Vec<Word>, path: &Path, budget: usize) -> Vec<Plan> {
+        if !path.is_empty() && rank::guess_now(words) { return vec![self.random(words)]; }
+
         let standard = self.default_guess(path);
         let mut choices = vec![standard];
 
@@ -279,7 +288,7 @@ impl Optimizer<'_> {
 
             // Keep the prefix fixed. Try a replacement for the last standard
             // and a specific play wherever random guessing would otherwise start.
-            if path.len() < self.depth && path.len() + 1 >= self.opening.len() && (words.len() > 1 || standard != Random) {
+            if path.len() < self.depth && path.len() + 1 >= self.opening.len() {
                 let guesses = path.iter().map(|(word, _)| *word).collect();
                 let next = match standard {
                     Specific(word) => Some(word),
@@ -345,6 +354,114 @@ impl Optimizer<'_> {
 
         // Different guesses for this situation are alternatives. Keep the best for each budget.
         prune(alternatives)
+    }
+}
+
+// ---- Reuse words ----
+
+/// Find each different word to learn and the rules which use it, most used first.
+fn words_to_learn<'a>(opening: &[Word], rules: &'a [Rule]) -> Vec<(Word, Vec<&'a Rule>)> {
+    let mut result: Vec<(Word, Vec<&Rule>)> = Vec::new();
+    for rule in rules {
+        let Specific(word) = rule.guess else { continue; };
+        if opening.contains(&word) { continue; }
+
+        match result.iter_mut().find(|(w, _)| *w == word) {
+            Some((_, uses)) => uses.push(rule),
+            None => result.push((word, vec![rule])),
+        }
+    }
+
+    result.sort_by(|l, r| r.1.len().cmp(&l.1.len()).then_with(|| l.0.cmp(&r.0)));
+    result
+}
+
+impl Optimizer<'_> {
+    /// Score a list of rules from one situation on.
+    fn play(&self, rules: &[Rule], answers: &Vec<Word>, words: &Vec<Word>, path: &mut Path) -> Plan {
+        if !path.is_empty() && rank::guess_now(words) { return self.random(words); }
+
+        let rule = rules.iter().find(|r| r.path == *path);
+        let guess = rule.map_or_else(|| self.default_guess(path), |r| r.guess);
+        let mut result = match guess {
+            Random => self.random(words),
+            Specific(word) => planned(word, answers, path, self.options.letter_value),
+        };
+
+        result.rules.extend(rule.cloned());
+
+        if let Specific(word) = guess {
+            for (child, matching) in children(answers, words, word) {
+                path.push((word, Response::score(word, child[0])));
+                result.add(&self.play(rules, &child, &matching, path));
+                path.pop();
+            }
+        }
+
+        result
+    }
+
+    /// Replace every use of a word with others already in the strategy, or drop those rules, when that costs little enough.
+    /// This looks at one word at a time, since reusing words ties separate branches together.
+    fn reuse_words(&self, plan: &Plan, answers: &Vec<Word>, words: &Vec<Word>) -> Plan {
+        let mut rules = plan.rules.clone();
+        let mut costs = HashMap::new();
+
+        loop {
+            let learned = words_to_learn(self.opening, &rules);
+            let mut best = (1e-8, None);
+
+            for (word, uses) in &learned {
+                let known: Vec<Word> = learned.iter().map(|(w, _)| *w).chain(self.opening.iter().copied()).filter(|w| w != word).collect();
+                let mut replaced = rules.clone();
+                let mut added = 0.0;
+
+                for rule in uses {
+                    // An earlier replacement may have already dropped this follow-up.
+                    if !replaced.iter().any(|r| r.path == rule.path) { continue; }
+
+                    // Replacing a guess drops its follow-ups.
+                    let branch: Vec<Rule> = replaced.extract_if(.., |r| r.path.starts_with(&rule.path)).collect();
+                    let (turns, guess) = self.replace_word(rule, &branch, &known, answers, words, &mut costs);
+                    added += turns;
+
+                    if guess != self.default_guess(&rule.path) { replaced.push(Rule { path: rule.path.clone(), guess }); }
+                }
+
+                let fewer = learned.len() - words_to_learn(self.opening, &replaced).len();
+                let saved = fewer as f64 * self.options.word_cost - added;
+                if saved > best.0 { best = (saved, Some(replaced)); }
+            }
+
+            // Make the best change each time. It can make other words more or less useful.
+            let Some(replaced) = best.1 else { break; };
+            rules = replaced;
+        }
+
+        self.play(&rules, answers, words, &mut Vec::new())
+    }
+
+    /// Find the known word, or no rule, which costs the least in place of this one. Return the turns it adds.
+    fn replace_word(&self, rule: &Rule, branch: &[Rule], known: &[Word], answers: &Vec<Word>, words: &Vec<Word>,
+        costs: &mut HashMap<(Path, WordleGuess), f64>) -> (f64, WordleGuess) {
+        let matching = |words: &Vec<Word>| words.iter().copied()
+            .filter(|w| rule.path.iter().all(|(g, r)| g != w && Response::score(*g, *w) == *r)).collect::<Vec<_>>();
+        let (answers, words) = (matching(answers), matching(words));
+
+        let mut path = rule.path.clone();
+        let before = self.play(branch, &answers, &words, &mut path).cost;
+
+        let mut best = (f64::INFINITY, Random);
+        for guess in std::iter::once(self.default_guess(&path)).chain(known.iter().copied().map(Specific)) {
+            // The same words come up each time around, so only play each once per situation.
+            let after = *costs.entry((path.clone(), guess)).or_insert_with(|| {
+                self.play(&[Rule { path: path.clone(), guess }], &answers, &words, &mut path).cost
+            });
+
+            if after < best.0 - 1e-8 { best = (after, guess); }
+        }
+
+        (best.0 - before, best.1)
     }
 }
 
@@ -428,7 +545,13 @@ pub fn optimize(guesses: &[Word], mut tree: Option<WordleTree>, answers: &Vec<Wo
     let original = tree.as_mut().map(|t| optimizer.replay(t, answers, words, &mut path));
 
     // The first plan uses no rules. Each subsequent plan improves on all cheaper plans.
-    let plans = optimizer.plans(tree.as_ref(), answers, words, &path, options.budget);
+    let mut plans = optimizer.plans(tree.as_ref(), answers, words, &path, options.budget);
+    if options.word_cost > 0.0 {
+        let plan = optimizer.reuse_words(plans.last().unwrap(), answers, words);
+        plans.pop();
+        plans.push(plan);
+    }
+
     let best = plans.last().unwrap();
 
     // Replay the new tree to fill in its counts and check that it plays the selected rules.
@@ -454,13 +577,16 @@ pub fn optimize(guesses: &[Word], mut tree: Option<WordleTree>, answers: &Vec<Wo
         letters_found: best.letters,
     };
 
-    Ok(ResultPlan { score, report, strategy })
+    let words = words_to_learn(guesses, &best.rules).len();
+
+    Ok(ResultPlan { score, words, report, strategy })
 }
 
 // ---- Show the improvement and the changes needed to play it ----
 
-fn describe(plan: &Plan, count: usize) -> String {
-    format!("{:.2} turns ({:.5} avg), {} letters, {} rules", plan.turns, plan.turns / count as f64, plan.letters, plan.rules.len())
+fn describe(plan: &Plan, opening: &[Word], count: usize) -> String {
+    let words = words_to_learn(opening, &plan.rules).len();
+    format!("{:.2} turns ({:.5} avg), {} letters, {} rules, {words} words", plan.turns, plan.turns / count as f64, plan.letters, plan.rules.len())
 }
 
 fn action(guess: WordleGuess) -> String {
@@ -476,21 +602,21 @@ fn report(optimizer: &Optimizer, plans: &[Plan], original: Option<&Plan>, count:
     let baseline = original.unwrap_or(&plans[0]);
 
     // Compare the standard opening, the supplied strategy (if any) and the winner.
-    let mut report = format!("Opening {guesses:?}  {}\n", describe(&plans[0], count));
+    let mut report = format!("Opening {guesses:?}  {}\n", describe(&plans[0], guesses, count));
     if let Some(input) = original {
-        report += &format!("Input strategy  {}\n", describe(input, count));
+        report += &format!("Input strategy  {}\n", describe(input, guesses, count));
     }
 
     let saved = baseline.turns - best.turns;
     let direction = if saved >= 0.0 { "saved" } else { "added" };
-    report += &format!("Budget {budget}  {}  ({:.2} turns {direction})\n", describe(best, count), saved.abs());
+    report += &format!("Budget {budget}  {}  ({:.2} turns {direction})\n", describe(best, guesses, count), saved.abs());
 
     // Show how much of the improvement we can get with fewer rules.
     for limit in [10, 25, 50, 75, 100] {
         if limit >= best.rules.len() { break; }
 
         let plan = plans.iter().rev().find(|p| p.rules.len() <= limit).unwrap();
-        report += &format!("  Up to {limit:3} rules  {}\n", describe(plan, count));
+        report += &format!("  Up to {limit:3} rules  {}\n", describe(plan, guesses, count));
     }
 
     // List new and changed rules, then any old rules that can be dropped.
@@ -513,6 +639,13 @@ fn report(optimizer: &Optimizer, plans: &[Plan], original: Option<&Plan>, count:
         report += &change(rule, rule.guess, optimizer.default_guess(&rule.path));
     }
 
+    // Group the situations by word to make them easier to learn.
+    report += "\nWords to learn (besides the opening)\n";
+    for (word, uses) in words_to_learn(guesses, &best.rules) {
+        let situations: Vec<String> = uses.iter().map(|rule| situation(rule).trim_end().to_string()).collect();
+        report += &format!("{word}  {}\n", situations.join(", "));
+    }
+
     report
 }
 
@@ -529,13 +662,17 @@ fn follows(path: &Path, optimizer: &Optimizer, rules: &[Rule]) -> bool {
 }
 
 fn change(rule: &Rule, old: WordleGuess, new: WordleGuess) -> String {
+    format!("{}{} -> {}\n", situation(rule), action(old), action(new))
+}
+
+fn situation(rule: &Rule) -> String {
     // Show each response beside the guess that produced it so a later rule can be played by hand.
     let mut line = String::new();
     for (word, response) in &rule.path {
         line += &format!("{} {}  ", word, response.to_knowns_string(word));
     }
 
-    format!("{line}{} -> {}\n", action(old), action(new))
+    line
 }
 
 #[cfg(test)]
@@ -561,10 +698,10 @@ mod tests {
         // Use the default depth for each opening, even if their lengths differ.
         assert_eq!(evaluated, vec![(wv("clint, soare"), 4), (wv("crust"), 3)]);
 
-        // The second opening wins immediately. CLINT SOARE still leaves CRUST and CURST.
+        // The second opening wins immediately. CLINT leaves CRUST and CURST.
         assert_eq!(results[0].0, wv("crust"));
         assert_eq!(results[0].1.score.turns, 1.0);
-        assert_eq!(results[1].1.score.turns, 3.5);
+        assert_eq!(results[1].1.score.turns, 2.5);
     }
 
     #[test]
@@ -610,11 +747,11 @@ mod tests {
     fn replacement_removes_obsolete_followups() {
         let guesses = wv("clint, soare");
         let answers = wv("crust");
-        let valid = wv("clint, soare, crust, curst");
+        let valid = wv("clint, soare, crust, curst, cryst");
         let input = "(*, 1) -> clint\n    (*, 1) -> soare\n        (> s..r., 1) -> curst";
 
         // With one exception, play CRUST instead of SOARE and drop the CURST follow-up.
-        for (budget, expected) in [(0, 3.5), (1, 2.0)] {
+        for (budget, expected) in [(0, 11.0 / 3.0), (1, 2.0)] {
             let tree = WordleTree::parse(input.lines()).unwrap();
             let result = optimize(&guesses, Some(tree), &answers, &valid, 4, &Options { budget, shortlist: 0, ..Options::new(&valid) }).unwrap();
 
@@ -663,6 +800,33 @@ mod tests {
     }
 
     #[test]
+    fn reuse_words_when_cheap() {
+        let guesses = wv("soare, clint");
+        let answers = wv("digit, fight, might, tight, wight, bobby, booby, buddy, buggy, dummy, fuzzy, guppy, mummy, puffy, puppy");
+        let mut valid = answers.clone();
+        valid.extend(wv("clint, soare, tumid, timid, fowth, dumpy, pudgy, gybed, midgy, womby"));
+
+        let mut last = None;
+        for word_cost in [0.0, 0.5, 100.0] {
+            let options = Options { word_cost, budget: 10, shortlist: 0, ..Options::new(&valid) };
+            let plan = optimize(&guesses, None, &answers, &valid, 4, &options).unwrap();
+
+            // A higher cost never needs more words or saves turns.
+            if let Some((words, turns)) = last {
+                assert!(plan.words <= words);
+                assert!(plan.score.turns >= turns);
+            }
+
+            last = Some((plan.words, plan.score.turns));
+        }
+
+        // If learning a word costs too much, play without exceptions.
+        let fixed = rank::score_opening(&answers, &valid, &guesses, Scoring::RandomValid);
+        assert_eq!(last.unwrap().0, 0);
+        assert!(last.unwrap().1 <= fixed.turns + 1e-9);
+    }
+
+    #[test]
     fn v13_baseline() {
         let mut answers = Word::parse_file(FilePath::new("../data/2315/answers.txt"));
         answers.sort();
@@ -675,7 +839,7 @@ mod tests {
         let (guesses, result) = &results[0];
 
         assert_eq!(*guesses, wv("clint, soare"));
-        assert!(result.report.contains("Input strategy  9759.42 turns (4.21573 avg), 7240 letters, 102 rules"));
+        assert!(result.report.contains("Input strategy  9759.42 turns (4.21573 avg), 7240 letters, 92 rules"));
 
         // Without exceptions, the cost should match 'score random-valid CLINT SOARE'.
         let fixed = rank::score_opening(&answers, &valid, guesses, Scoring::RandomValid);

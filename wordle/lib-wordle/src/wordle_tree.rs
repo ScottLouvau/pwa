@@ -38,7 +38,7 @@ pub struct WordleTree {
     pub subtree: Option<Vec<WordleTree>>
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Copy, Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub enum WordleGuess {
     Specific(Word),
     Random
