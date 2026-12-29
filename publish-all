@@ -14,6 +14,12 @@ cd ./wordle/diy
 cd ../..
 ./hash-files/target/release/hash-files ./publish/wordle-diy ./publish/wordle-diy/service-worker.js
 
+cd ./wordnotes
+./publish
+cd ../..
+./hash-files/target/release/hash-files ./publish/wordnotes ./publish/wordnotesß/service-worker.js
+
+
 cd ./cribbage
 ./publish
 cd ..

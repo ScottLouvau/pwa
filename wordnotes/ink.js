@@ -1,0 +1,179 @@
+// Turns raw pen samples into a few cubic Bezier segments, and those into a compact SVG path.
+// All coordinates are template units: the page is 756 x 1188.
+
+export const PAGE_WIDTH = 756;
+export const PAGE_HEIGHT = 1188;
+export const LINE_WIDTH = 1.8;
+
+const FIT_TOLERANCE = 0.25;   // Farthest a fitted curve may be from the samples
+const MIN_SPACING = 0.15;     // Drop samples closer together than this
+const TANGENT_SPAN = 0.8;     // Measure line direction over at least this distance
+const PRECISION = 10;         // Path coordinates are rounded to 1/PRECISION
+
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1];
+const along = (p, dir, length) => [p[0] + dir[0] * length, p[1] + dir[1] * length];
+const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+
+// Convert samples [[x, y], ...] to an SVG path 'd' string.
+export function strokeToPath(samples) {
+  const points = clean(samples);
+  if (points.length < 2) { return dotPath(samples[0]); }
+
+  const last = points.length - 1;
+  const segments = [];
+  fit(points, 0, last, direction(points, 0, last), direction(points, last, 0), segments);
+  return segmentsToPath(segments);
+}
+
+export function countSegments(path) {
+  // Each cubic segment is six numbers, after the two in the 'M'
+  const curves = path.split("c")[1];
+  return curves ? curves.match(/-?[\d.]+/g).length / 6 : 1;
+}
+
+export function pageToSvg(paths, backgroundHref) {
+  return [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${PAGE_WIDTH} ${PAGE_HEIGHT}">`,
+    `<image href="${backgroundHref}" width="${PAGE_WIDTH}" height="${PAGE_HEIGHT}"/>`,
+    `<g fill="none" stroke="#000" stroke-width="${LINE_WIDTH}" stroke-linecap="round" stroke-linejoin="round">`,
+    ...paths.map((d) => `<path d="${d}"/>`),
+    `</g>`,
+    `</svg>`,
+  ].join("\n");
+}
+
+// Remove near-duplicate samples, then lightly average neighbors to hide sensor jitter.
+function clean(samples) {
+  const kept = [samples[0]];
+  for (const p of samples) {
+    if (distance(p, kept[kept.length - 1]) >= MIN_SPACING) { kept.push(p); }
+  }
+
+  return kept.map((p, i) => {
+    if (i === 0 || i === kept.length - 1) { return p; }
+    const a = kept[i - 1], b = kept[i + 1];
+    return [(a[0] + 2 * p[0] + b[0]) / 4, (a[1] + 2 * p[1] + b[1]) / 4];
+  });
+}
+
+// Unit vector leaving points[from] toward points[to]
+function direction(points, from, to) {
+  const step = Math.sign(to - from);
+  let i = from + step;
+  while (i !== to && distance(points[i], points[from]) < TANGENT_SPAN) { i += step; }
+  const d = sub(points[i], points[from]);
+  const length = Math.hypot(...d) || 1;
+  return [d[0] / length, d[1] / length];
+}
+
+// Schneider's algorithm: fit one cubic; if it's too far off, split at the worst sample and recurse.
+function fit(points, first, last, startDir, endDir, out) {
+  if (last - first === 1) {
+    const third = distance(points[first], points[last]) / 3;
+    out.push([points[first], along(points[first], startDir, third), along(points[last], endDir, third), points[last]]);
+    return;
+  }
+
+  const u = [0];
+  for (let i = first + 1; i <= last; i++) { u.push(u[u.length - 1] + distance(points[i], points[i - 1])); }
+  const total = u[u.length - 1];
+  for (let i = 0; i < u.length; i++) { u[i] /= total; }
+
+  let worst = first + 1;
+  for (let pass = 0; pass < 5; pass++) {
+    const curve = solve(points, first, last, u, startDir, endDir);
+    let worstError = 0;
+    for (let i = first + 1; i < last; i++) {
+      const error = distance(evaluate(curve, u[i - first]), points[i]);
+      if (error > worstError) { worstError = error; worst = i; }
+    }
+
+    if (worstError <= FIT_TOLERANCE) { out.push(curve); return; }
+    if (worstError > FIT_TOLERANCE * 8) { break; }
+    for (let i = first + 1; i < last; i++) { u[i - first] = refine(curve, points[i], u[i - first]); }
+  }
+
+  let before = direction(points, worst, first);
+  let after = direction(points, worst, last);
+  if (dot(before, after) < -0.5) {
+    // Not a sharp corner, so share one tangent to keep the join smooth
+    const d = sub(before, after);
+    const length = Math.hypot(...d);
+    before = [d[0] / length, d[1] / length];
+    after = [-before[0], -before[1]];
+  }
+  fit(points, first, worst, startDir, before, out);
+  fit(points, worst, last, after, endDir, out);
+}
+
+// Least-squares handle lengths for a cubic with fixed ends and directions
+function solve(points, first, last, u, startDir, endDir) {
+  const p0 = points[first], p3 = points[last];
+  let c00 = 0, c01 = 0, c11 = 0, x0 = 0, x1 = 0;
+  for (let i = first; i <= last; i++) {
+    const t = u[i - first], s = 1 - t;
+    const b0 = s * s * s, b1 = 3 * t * s * s, b2 = 3 * t * t * s, b3 = t * t * t;
+    const a0 = [startDir[0] * b1, startDir[1] * b1];
+    const a1 = [endDir[0] * b2, endDir[1] * b2];
+    const rest = [
+      points[i][0] - p0[0] * (b0 + b1) - p3[0] * (b2 + b3),
+      points[i][1] - p0[1] * (b0 + b1) - p3[1] * (b2 + b3),
+    ];
+    c00 += dot(a0, a0); c01 += dot(a0, a1); c11 += dot(a1, a1);
+    x0 += dot(a0, rest); x1 += dot(a1, rest);
+  }
+
+  const chord = distance(p0, p3);
+  const det = c00 * c11 - c01 * c01;
+  let start = (x0 * c11 - x1 * c01) / det;
+  let end = (c00 * x1 - c01 * x0) / det;
+  const usable = (n) => n > chord * 0.001 && n < chord * 3 + 5;   // Also false for NaN
+  if (!usable(start) || !usable(end)) { start = end = chord / 3; }
+  return [p0, along(p0, startDir, start), along(p3, endDir, end), p3];
+}
+
+function evaluate(c, t) {
+  const s = 1 - t;
+  const b0 = s * s * s, b1 = 3 * t * s * s, b2 = 3 * t * t * s, b3 = t * t * t;
+  return [0, 1].map((k) => b0 * c[0][k] + b1 * c[1][k] + b2 * c[2][k] + b3 * c[3][k]);
+}
+
+// One Newton step toward the curve position nearest to the sample
+function refine(c, point, t) {
+  const s = 1 - t;
+  const offset = sub(evaluate(c, t), point);
+  const d1 = [0, 1].map((k) => 3 * (s * s * (c[1][k] - c[0][k]) + 2 * s * t * (c[2][k] - c[1][k]) + t * t * (c[3][k] - c[2][k])));
+  const d2 = [0, 1].map((k) => 6 * (s * (c[2][k] - 2 * c[1][k] + c[0][k]) + t * (c[3][k] - 2 * c[2][k] + c[1][k])));
+  const slope = dot(d1, d1) + dot(offset, d2);
+  if (Math.abs(slope) < 1e-9) { return t; }
+  return Math.min(1, Math.max(0, t - dot(offset, d1) / slope));
+}
+
+function segmentsToPath(segments) {
+  const round = (p) => [Math.round(p[0] * PRECISION), Math.round(p[1] * PRECISION)];
+  let at = round(segments[0][0]);
+  let path = "M" + join(at) + "c";
+  const numbers = [];
+  for (const [, c1, c2, end] of segments) {
+    const next = round(end);
+    // Relative to the rounded start, so rounding never accumulates
+    numbers.push(...sub(round(c1), at), ...sub(round(c2), at), ...sub(next, at));
+    at = next;
+  }
+  return path + join(numbers);
+}
+
+// A tap: a tiny line that round caps turn into a dot
+function dotPath(p) {
+  return "M" + join([Math.round(p[0] * PRECISION), Math.round(p[1] * PRECISION)]) + "h.1";
+}
+
+function join(integers) {
+  let text = "";
+  for (const n of integers) {
+    const s = String(n / PRECISION).replace(/^(-?)0\./, "$1.");
+    text += (text === "" || s[0] === "-") ? s : " " + s;
+  }
+  return text;
+}

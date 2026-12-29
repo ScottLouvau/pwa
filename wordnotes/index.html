@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Wordnotes">
+  <meta name="theme-color" content="#121213">
+  <title>Wordnotes</title>
+
+  <link rel="stylesheet" href="./styles.css">
+  <link rel="icon" type="image/svg+xml" href="./pwa/icon.svg">
+  <link rel="apple-touch-icon" href="./pwa/icon-180x180.png">
+  <link rel="manifest" href="./app.webmanifest">
+  <script src="./script.js" type="module"></script>
+</head>
+<body>
+  <header>
+    <button id="undo" disabled>Undo</button>
+    <button id="redo" disabled>Redo</button>
+    <span class="spacer"></span>
+    <button id="predict">Predict: on</button>
+    <button id="toggle-stats">Stats</button>
+    <button id="export">Export</button>
+    <button id="clear">Clear</button>
+  </header>
+  <main id="stage">
+    <canvas id="page"></canvas>
+    <canvas id="live"></canvas>
+    <dl id="stats"></dl>
+  </main>
+</body>
+</html>

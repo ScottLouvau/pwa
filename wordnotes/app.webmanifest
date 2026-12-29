@@ -1,0 +1,15 @@
+{
+    "name": "Wordnotes",
+    "short_name": "Wordnotes",
+    "start_url": "./",
+    "scope": "./",
+    "display": "standalone",
+    "id": "com.relentlessoptimizer.wordnotes",
+    "icons": [
+        { "src": "./pwa/icon-180x180.png", "sizes": "180x180", "type": "image/png" },
+        { "src": "./pwa/icon-512x512.png", "sizes": "512x512", "type": "image/png" },
+        { "src": "./pwa/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+    ],
+    "background_color": "#121213",
+    "theme_color": "#121213"
+}

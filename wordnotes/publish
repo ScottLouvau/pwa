@@ -1,0 +1,7 @@
+#!/bin/bash
+cd "$(dirname "$0")" || exit 1
+DEST=../publish/wordnotes
+
+rm -rf "$DEST"
+mkdir "$DEST" || exit 1
+cp -r index.html styles.css script.js ink.js service-worker.js app.webmanifest template.png pwa "$DEST"
