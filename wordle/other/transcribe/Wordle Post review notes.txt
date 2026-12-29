@@ -295,3 +295,98 @@ wordle-post-421-430:
 7/26/2025, Game 1: Small H and A letters around _ _UNT do not clearly form complete candidate words; omitted.
 7/29/2025, Game 2: Small initials on _ROOM are difficult to order; omitted.
 7/30/2025, Game 2: BLINK has small initials and a starred marker whose candidate status is unclear; omitted pending review.
+
+wordle-post-431-440:
+8/8/2025, Game 2, Turn 3: fully filled row OUTES may be an exploratory layout rather than a candidate answer; omitted pending review. (page 439)
+
+wordle-post-441-450:
+8/11/2025, Game 2, Turn 2: GRECO is followed by a "?"; omitted pending review. (page 442)
+8/18/2025, Game 1, Turn 2: small F alone in position 1 before ISHE (possible FISHE, no full-size first letter); omitted pending review. (page 448)
+8/18/2025, Game 2, Turn 2: LAR with only small alternates G/P/B/F in position 1 and Y/K in position 5 (no full-size letters there); omitted pending review. (page 448)
+
+wordle-post-451-460:
+8/27/2025, Game 1, Turn 2: small K above position 3 of TOWER (TOKER) is followed by a dot that may be an exclusion mark; omitted pending review. (page 457)
+
+wordle-post-461-470:
+9/1/2025, Game 2, Turn 1: left-column INT layout (STINT, SAINT/PAINT/TAINT/FAINT, PRINT, POINT, JOINT) under a TRAPS analysis read as retrospective/probe exploration, not turn candidates; omitted pending review. (page 461)
+
+wordle-post-471-480:
+No unresolved issues.
+
+wordle-post-481-490:
+9/23/2025, Game 2, Turn 3: HUMUS has a "?" beside it; omitted pending review. (page 482)
+9/25/2025, Game 1, Turn 3: DRAPE written with a small R in position 2 (reads as a position map, not a candidate); omitted pending review. (page 484)
+9/27/2025, Game 1, Turn 3: small W/B/D/P/G/F and H/Y around _RIT_ (reads as an exploratory layout, not expanded); omitted pending review. (page 486)
+9/28/2025, Game 1, Turn 3: FOGEY, BOGEY have a "?" beside them; omitted pending review. (page 487)
+9/29/2025, Game 2, Turn 2: ALERT written with a small R in position 4 (reads as a position map, not a candidate); omitted pending review. (page 488)
+
+wordle-post-491-500:
+10/12/2025, Game 1, Turn 2: left-column list (-OUND with P, F, M, B, W, H; YOUNG; DOWNY) may be recorded candidates or side analysis; omitted pending review. (page 499)
+
+wordle-post-501-510:
+10/15/2025, Game 2, Turn 2: MEALS, DEALS, HEALS row (small M, D, H before EALS) is followed by a separate "?"; omitted pending review. (page 502)
+
+wordle-post-511-520:
+10/24/2025, Game 1, Turn 2: TRUED has a small ? beside it (above right of the D); omitted pending review. (page 511)
+10/28/2025, Game 1, Turn 2: ?OLLY alternates (GOLLY, HOLLY, JOLLY, FOLLY) logged after guess 2 because D (marked x) is still listed, but the four options could instead date from after guess 3 (DOLLY); included, turn number pending review. (page 515)
+
+wordle-post-521-530:
+11/11/2025, Game 2, Turn 2: SNOWY is written unmarked but uses N, already grey from CLINT, so it may be a probe or layout; omitted pending review. (page 529)
+11/12/2025, Game 2, Turn 2: SNEAR and SERAN are complete unmarked rows but may be exploratory layouts; included pending review. (page 530)
+
+wordle-post-531-540:
+11/16/2025, Game 1, Turn 2: LIVED has a separate "?" to its right; omitted pending review. (page 534)
+
+wordle-post-541-550:
+11/26/2025, Game 1, Turn 2: HOLEY has a trailing ?; omitted pending review. (page 544)
+11/28/2025, Game 2, Turn 2: METED (with small alternate F, giving FETED) has a trailing ?; omitted pending review. (page 546)
+11/30/2025, Game 1, Turn 3: layout HU_MY with small K, B, G in position 3 may be exploratory rather than candidates; omitted pending review. (page 547)
+11/30/2025, Game 2, Turn 2: MINED (with small alternates W, D, giving WINED, DINED) has a trailing ?; omitted pending review. (page 547)
+11/30/2025, Game 2, Turn 2: VEINY is logged as written but conflicts with the CLINT tiles; check. (page 547)
+
+wordle-post-551-560:
+12/4/2025, Game 2, Turn 2: CLAWS, CLAPS, CLAMS row has a small down-arrow beside it (not an x or ?); included pending review. (page 551)
+12/11/2025, Game 2, Turn 2: BLEST (small unmarked B) conflicts with the grey B in ABLES; included as written pending review. (page 558)
+
+wordle-post-561-570:
+12/14/2025, Game 2, Turn 4: SEWER follows a blank row after SUPER with no position map; recorded as Turn 4, turn inferred from layout; confirm. (page 561)
+12/17/2025, Game 2, Turn 1: CUTIE and CACTI share a group with partial patterns and no map; both recorded as Turn 1, though CACTI may belong to Turn 2 (CUTIE was also guess 2); confirm. (page 563)
+12/18/2025, Game 1, Turn 2: DURUM is followed by a "?"; omitted pending review. (page 564)
+12/18/2025, Game 1, Turn 3: RU__Y with small G and B above positions 3 and 4 could mean RUGBY or be only a position map; omitted pending review. (page 564)
+12/26/2025, Game 2, Turn 2: RATED is followed by a "?"; omitted pending review. (page 570)
+
+wordle-post-571-580:
+12/28/2025, Game 2, Turn 3: ADDIN is followed by a separate ? mark, leaving it unclear whether it is a recorded candidate; omitted pending review. (page 572)
+12/28/2025, Game 2, Turn 2: AGAIN is logged as written (also the next guess) but conflicts with the SOARE tiles; check. (page 572)
+1/5/2026, Game 1, Turn 3: small B and W before _ILLY carry "?" marks, so BILLY and WILLY are omitted; HILLY is logged but conflicts with the BIFID tiles. (page 577)
+
+wordle-post-581-590:
+1/11/2026, Game 1, Turn 2: QUARK is followed by a detached "?"; omitted pending review. (page 581)
+1/15/2026, Game 1, Turn 2: CRASH (and its variant CRASS) has a raised x on R rather than a lower-right x; omitted pending review. (page 585)
+1/16/2026, Game 1, Turn 2: PACER is followed by a detached "?"; omitted pending review. (page 586)
+
+wordle-post-591-600:
+1/24/2026, Game 2, Turn 2: REFER? is struck through within a strategy note ("re > REFER? DUMPY"); omitted pending review. (page 594)
+1/26/2026, Game 1, Turn 3: _REAM with small P and F in position 1 and no full-size first letter (PREAM, FREAM) may be an exploratory layout; omitted pending review. (page 596)
+1/27/2026, Game 2, Turn 3: REBDA is a full five-letter row that appears to be an exploratory letter arrangement; omitted pending review. (page 597)
+1/29/2026, Game 1, Turn 2: GLAMP is followed by a ? at the end of its row; omitted pending review. (page 599)
+1/29/2026, Game 1, Turn 2: LLAMA, PLAZA are starred below the candidates and may be missed words added afterwards; omitted pending review. (page 599)
+1/29/2026, Game 2, Turn 2: ITHEC, EITCH (marked ?), ETCHI, THEIC appear to be exploratory letter arrangements (THICE has an x); omitted pending review. (page 599)
+
+wordle-post-601-610:
+1/31/2026, Game 2, Turn 2: TUPLE is followed by a separate ? mark; omitted pending review. (page 601)
+2/3/2026, Game 1, Turn 3: BEIGE is logged from the left column but conflicts with the SOARE tiles; check. (page 604)
+2/8/2026, Game 1, Turn 3: EGGED is followed by a separate ? mark; omitted pending review. (page 608)
+
+wordle-post-611-620:
+2/12/2026, Game 1, Turn 2: SHRUE is written below the three candidates with no mark but appears to be a planned probe (count is 3); omitted pending review. (page 613)
+2/14/2026, Game 1, Turn 2: FLOWY is followed by a small ?; omitted pending review. (page 615)
+2/14/2026, Game 2, Turn 2: left-column strategy note lists -OUND (P, F, M, W, H, B), YOUNG, DOWNY, but the middle column is empty; omitted pending review. (page 615)
+2/16/2026, Game 1, Turn 2: ROUST is followed by a small ?; omitted pending review. (page 617)
+2/17/2026, Game 1, Turn 2: SAGGY is followed by a small ?; omitted pending review. (page 618)
+2/18/2026, Game 1, Turn 2: left-column retrospective shows -OLLY with F, G, H, J (D marked x); treated as analysis, not candidates; omitted pending review. (page 619)
+2/18/2026, Game 1, Turn 3: KOBOL is followed by a small ?; omitted pending review. (page 619)
+2/19/2026, Game 2, Turn 2: CURED is followed by a small ?; omitted pending review. (page 620)
+
+wordle-post-621-624:
+2/23/2026, Game 2, Turn 2: AMISS is written below the AXIOM line with a star-like marker, unclear whether a candidate or a later retrospective; omitted pending review. (page 624)
