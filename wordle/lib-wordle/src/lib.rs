@@ -15,6 +15,7 @@ pub mod scrappy;
 pub mod search;
 pub mod single_use;
 pub mod state;
+pub mod table;
 pub mod word;
 pub mod wordle_tree;
 

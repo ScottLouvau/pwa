@@ -1,4 +1,6 @@
 use std::{env, fs, path::Path, println, time::Instant};
+mod deck;
+
 use lib_wordle::{clubs::Clubs, letter_orders::LetterOrders, response::Response, scrappy::{self, budget}, single_use::NeighborSide, word::Word, wordle_tree::{tree_player, WordleTree, WordleTreeToStringOptions}, *};
 
 /*
@@ -53,6 +55,12 @@ const USAGE: &str = "Usage: wordle_v2 <mode> [--set <wordSet>]? <args>...
    random-normal  : Any matching word you might think is an answer (answers.txt and valid-normal.txt). The default.
    random-valid   : Any matching valid word.
    Planned guesses can always be any valid word. With one or two words left, guess one instead of following the strategy.
+
+ deck [--name <deckName>] <strategyPath> <outputPath>
+   ex: deck ../data/v14.txt \"../other/Wordle V14.apkg\"
+   Write an Anki deck with a card for each rule in a strategy, showing the board and then the guess and characteristic word.
+   To add a characteristic word to a rule, write it after the guess: (> ..I.., 61) -> drape whisk
+   The name defaults to the output file name. Import a new deck with the same name to update the cards and keep your progress.
 
  orders          : For a set of letter+position, show possible orders. (Uppercase green, lowercase yellow)
  best            : For a strategy tree and in-cluster word, show best choices after the strategy.
@@ -121,6 +129,7 @@ fn main() {
             fn usage() -> ! {
                 eprintln!("{USAGE}");
                 eprintln!("--budget limits total exceptions. --strategy reads a tree, --finalists reads search output. Both default to 100 rules.");
+                eprintln!("Each rule gets a characteristic word to memorize along with it. Words in a --strategy file are kept while the guess stays the same.");
                 eprintln!("--output saves the winning tree to a new file. Budget mode considers all positive savings and defaults to two turns past the opening.");
                 eprintln!("Without a budget, --min defaults to 3 turns saved and --depth defaults to one turn past the opening.");
                 eprintln!("--shortlist defaults to 100 candidates above 256 matching words. Use 0 to score all guesses (expensive).");
@@ -461,16 +470,34 @@ fn main() {
                 std::process::exit(1);
             });
 
-            println!("Top {} (best first):", best.len());
-            for opening in best {
+            // Count the clusters left by each opening without any exceptions.
+            let rows: Vec<_> = best.iter().map(|opening| {
                 let mut clusters = std::collections::HashMap::new();
                 let remaining = _answers.iter().copied().filter(|w| !opening.guesses.contains(w)).collect();
                 rank::split_all(&remaining, &opening.guesses, response::ResponseSet::new(), &mut clusters);
-                let cv = cluster_vector::ClusterVector::from_map(&clusters);
-                let score = opening.score;
-                println!("{:.4} turns ({:.5} avg), {} letters: {:?} {cv}", score.turns, score.turns / _answers.len() as f64,
-                    score.letters_found, opening.guesses);
+                (&opening.guesses[..], opening.score.turns, opening.score.letters_found, clusters.len())
+            }).collect();
+
+            println!();
+            print!("{}", table::openings(rows.into_iter(), _answers.len()));
+        }
+
+        "deck" => {
+            let mut name = None;
+            if args.len() > 2 && args[0] == "--name" {
+                name = Some(args[1]);
+                args = &args[2..];
             }
+
+            if args.len() != 2 {
+                eprintln!("Usage: wordle deck [--name <deckName>] <strategyPath> <outputPath>");
+                std::process::exit(1);
+            }
+
+            deck::write(args[0], Path::new(args[1]), name).unwrap_or_else(|error| {
+                eprintln!("Deck failed: {error}");
+                std::process::exit(1);
+            });
         }
 
         "orders" => {
@@ -592,15 +619,14 @@ fn run_budget(input: budget::Input, options: &budget::Options, output: Option<&s
     })?;
 
     // Show the ranking for finalists, then the detailed changes for the winner.
+    println!();
     if results.len() > 1 {
-        println!("Budgeted openings (best first)");
-        for (opening, plan) in &results {
-            println!("{:.4} turns ({:.5} avg), {} letters, {} words: {opening:?}", plan.score.turns, plan.score.turns / answers.len() as f64, plan.score.letters_found, plan.words);
-        }
+        let rows = results.iter().map(|(opening, plan)| (&opening[..], plan.score.turns, plan.score.letters_found, plan.clusters));
+        println!("{}", table::openings(rows, answers.len()));
     }
 
     let winner = &results[0].1;
-    println!("{}", winner.report);
+    print!("{}", winner.report);
 
     // Never overwrite the original strategy.
     if let Some(path) = output {

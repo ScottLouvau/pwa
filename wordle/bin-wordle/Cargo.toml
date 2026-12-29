@@ -9,6 +9,11 @@ include = ["../data/"]
 [dependencies]
 lib-wordle = { path = "../lib-wordle" }
 
+# Anki Decks
+rusqlite = { version = "0.37", features = ["bundled", "serialize"] }
+serde_json = "1.0"
+zip = { version = "4", default-features = false }
+
 [profile.release]
 debug = true          # Include debug symbols to map to source code when profiling
 #strip = true          # Strip all debug symbols for smaller executable size

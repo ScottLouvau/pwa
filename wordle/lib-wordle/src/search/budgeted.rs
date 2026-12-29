@@ -35,7 +35,7 @@ pub(super) fn find_best(answers: &Vec<Word>, valid: &Vec<Word>, initial: &Vec<Wo
 
     // Score one opening per thread. Use 'improve' to try more choices for the winners.
     let plan = budget::Options { budget, choices: 1, threads: 1, ..budget::Options::new(words) };
-    run_units(&pending, openings.len(), threads, file, results, |id, _| {
+    run_units(&pending, openings.len(), threads, file, results, false, |id, _| {
         let guesses = openings[id].clone();
         let score = budget::optimize(&guesses, None, answers, valid, guesses.len() + 2, &plan).unwrap().score;
         Results { ranked: 1, best: vec![Opening { guesses, score }] }

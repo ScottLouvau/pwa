@@ -27,6 +27,9 @@ pub struct WordleTree {
     // The next guess to use in this situation.
     pub next_guess: WordleGuess,
 
+    // An answer to memorize along with next_guess, as an example of what may be left after it. Written just after the guess.
+    pub characteristic: Option<Word>,
+
     // The specific answers in this subtree. Included so that the specific words here can be output in the text form.
     pub answers: Option<Vec<Word>>,
 
@@ -120,6 +123,7 @@ impl WordleTree {
             identifier: identifier, 
             answer_count: 0, 
             next_guess: next_guess, 
+            characteristic: None,
             answers: None, 
             cluster_vector: None,
             subtree: None
@@ -132,6 +136,7 @@ impl WordleTree {
             identifier: WordleTreeIdentifier::Cluster(word),
             answer_count: 1,
             next_guess: WordleGuess::Random,
+            characteristic: None,
             answers: Some(vec![word]),
             cluster_vector: None,
             subtree: None
@@ -144,6 +149,7 @@ impl WordleTree {
             identifier: WordleTreeIdentifier::Cluster(*answers.first().unwrap()),
             answer_count: answers.len(),
             next_guess: WordleGuess::Random,
+            characteristic: None,
             answers: Some(answers),
             cluster_vector: None,
             subtree: None
@@ -156,6 +162,7 @@ impl WordleTree {
             identifier: WordleTreeIdentifier::Any,
             answer_count: 0,
             next_guess: WordleGuess::Random,
+            characteristic: None,
             answers: None,
             cluster_vector: None,
             subtree: None
@@ -301,6 +308,11 @@ impl WordleTree {
                 WordleGuess::Specific(ref word) => {
                     result.push_str(&format!("{}", word.to_string()));
                 }
+            }
+
+            // characteristic word (if chosen)
+            if let Some(word) = &self.characteristic {
+                result.push_str(&format!(" {word}"));
             }
         }
 
@@ -448,6 +460,12 @@ impl WordleTree {
             }
             
             parser.next()?;
+
+            // Characteristic Word?
+            if let Ok(Some(word)) = parser.as_word() {
+                result.characteristic = Some(word);
+                parser.next()?;
+            }
         }
 
         // Cluster Vector?
@@ -708,6 +726,20 @@ mod tests {
         assert_eq!(tree.answer_count, 12);
         assert_eq!(tree.next_guess, WordleGuess::Specific(w("mawky")));
 
+        // Characteristic word, with and without a cluster vector after it
+        for (text, cv) in [("    208 (> ..I.., 61) -> drape whisk", None), ("(> ..I.., 61)  ->  drape  whisk  [10, 4]", Some(ClusterVector::new(vec![10, 4])))] {
+            let mut parser = Parser::new(text.lines());
+            let tree = WordleTree::parse_single(&mut parser, Some(w("clint"))).unwrap();
+            assert_eq!(tree.next_guess, WordleGuess::Specific(w("drape")));
+            assert_eq!(tree.characteristic, Some(w("whisk")));
+            assert_eq!(tree.cluster_vector, cv);
+        }
+
+        // Only one word is allowed after the guess
+        for text in ["(*, 61) -> drape whisk brisk", "(*, 61) -> drape whiskey"] {
+            assert!(WordleTree::parse_single(&mut Parser::new(text.lines()), None).is_err());
+        }
+
         // Equals Length cluster, no CV, no answers
         let mut parser = Parser::new("        48 (= 1, 12) -> *".lines());
         let tree = WordleTree::parse_single(&mut parser, None).unwrap();
@@ -725,7 +757,7 @@ mod tests {
 r#"8448  (*, 2315)   -> clint
     8181  (*, 2314)   -> soare
         7282  (*, 767)    -> *
-        114   (> ..are, 25) -> gybed
+        114   (> ..are, 25) -> gybed wager
         63    (> .O.re, 14) -> mawky
 "#;
 

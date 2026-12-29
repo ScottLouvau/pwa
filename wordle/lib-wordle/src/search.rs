@@ -237,14 +237,14 @@ pub fn find_best(answers: &Vec<Word>, valid: &Vec<Word>, initial: &Vec<Word>, co
     };
 
     let run = |id: usize, cache: &mut _| search.run(&work[id], cache);
-    run_units(&pending, work.len(), threads, file, results, run, |results| {
+    run_units(&pending, work.len(), threads, file, results, true, run, |results| {
         search.limit.store(results.limit().to_bits(), Relaxed);
     })
 }
 
 /// Run the pending units on several threads, saving each one as it finishes.
 fn run_units(pending: &[usize], total: usize, threads: usize, mut file: Option<File>, mut results: Results,
-    run: impl Fn(usize, &mut HashMap<Vec<Word>, f64>) -> Results + Sync, merged: impl Fn(&Results)) -> io::Result<Vec<Opening>> {
+    show_scored: bool, run: impl Fn(usize, &mut HashMap<Vec<Word>, f64>) -> Results + Sync, merged: impl Fn(&Results)) -> io::Result<Vec<Opening>> {
     let mut completed = total - pending.len();
 
     // Only the coordinator updates the global winners and writes complete units.
@@ -281,7 +281,12 @@ fn run_units(pending: &[usize], total: usize, threads: usize, mut file: Option<F
 
             completed += 1;
             if completed % (total / 100).max(1) == 0 || completed == total {
-                eprintln!("{completed}/{total} units, {} scored.", results.ranked);
+                // Filters and the turn limit can rule out guesses, unless every unit is always scored.
+                if show_scored {
+                    eprintln!("{completed}/{total} units, {} scored.", results.ranked);
+                } else {
+                    eprintln!("{completed}/{total} units");
+                }
             }
         }
 
