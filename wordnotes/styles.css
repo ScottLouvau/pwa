@@ -60,14 +60,16 @@ button:disabled { color: hsl(240, 2%, 45%); }
   gap: 0.5em;
 }
 
-#menu-button {
+#toolbar button {
+  display: grid;
+  place-items: center;
   min-width: 44px;
   padding: 0 0.6em;
   font-size: 1.1rem;
   background-color: hsla(240, 3%, 7%, 0.8);
 }
 
-#stop-erasing { background-color: #b3261e; }
+#toolbar button[aria-pressed="true"] { background-color: #b3261e; }
 
 .popup {
   position: fixed;

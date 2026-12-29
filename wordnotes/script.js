@@ -18,6 +18,8 @@ const PALM_DELAY = 400;                 // Ignore new touches for this long afte
 const HOLD_AFTER_PEN = 1500;            // And don't treat a resting hand as press and hold
 const GLIDE_TIME = 500;                 // Larger glides farther. This matches normal iPad scrolling.
 const MAX_SPEED = 10;
+const SHORT_SWIPE = 40;                 // Swipes shorter than this only stop the page. They never start a glide.
+const SLOW_PAN = 1000;                  // Nor do pans that would take this long or longer to cross the window
 const PULL_TO_ADD = 140;                // Drag this far past the end to add a page
 const ERASER_RADIUS = 16;               // On screen, so zooming in erases more precisely
 const HANDLE_RADIUS = 9;
@@ -325,6 +327,15 @@ function drawingMemory() {
   for (const page of pages) { if (page.bitmap) { images.push(page.bitmap.canvas); } }
   for (const bitmap of imageBitmaps.values()) { if (bitmap) { images.push(bitmap); } }
   return images.reduce((sum, { width, height }) => sum + width * height * 4, 0);
+}
+
+// What a page's writing and images take up in storage, in bytes
+function pageSize(page) {
+  let text = 0, images = 0;
+  for (const item of page.items) {
+    if (item.d) { text += item.d.length; } else { images += imageBytes.get(item.image).length; }
+  }
+  return { text, images };
 }
 
 function drawPage(index) {
@@ -745,7 +756,8 @@ function touchUp(event) {
     } else if (pull > 0) {
       settlePull();
     } else {
-      startGlide(ended, event.timeStamp);
+      const length = Math.hypot(event.clientX - ended.start.x, event.clientY - ended.start.y);
+      startGlide(ended, event.timeStamp, length);
     }
   } else if (ended.mode === null && !ended.wasGliding && event.type === "pointerup") {
     selectAt(ended.start);
@@ -819,7 +831,7 @@ function stopMotion() {
   glide = { x: 0, y: 0 };
 }
 
-function startGlide(ended, liftedAt) {
+function startGlide(ended, liftedAt, length) {
   const recent = ended.trail.filter((move) => liftedAt - move.at < 80);
   const speed = { x: 0, y: 0 };
   if (recent.length > 1) {
@@ -828,18 +840,25 @@ function startGlide(ended, liftedAt) {
     for (const move of recent.slice(1)) { speed.x += move.dx / span; speed.y += move.dy / span; }
   }
 
+  const slow = bounds.height / SLOW_PAN;
+  const swipeSpeed = Math.hypot(speed.x, speed.y);
+  if (length < SHORT_SWIPE || swipeSpeed <= slow) {
+    saveView();
+    showStats();
+    return;
+  }
+  // Just above slow, glide only a little, reaching the full amount at twice that speed
+  const strength = Math.min(1, swipeSpeed / slow - 1);
+  speed.x *= strength;
+  speed.y *= strength;
+
   // Swiping again while still gliding the same way builds up speed
   if (liftedAt - ended.startedAt < 300 && speed.x * ended.carried.x + speed.y * ended.carried.y > 0) {
     speed.x += ended.carried.x;
     speed.y += ended.carried.y;
   }
 
-  const size = Math.hypot(speed.x, speed.y);
-  if (size < 0.05) {
-    saveView();
-    return;
-  }
-  const limit = Math.min(1, MAX_SPEED / size);
+  const limit = Math.min(1, MAX_SPEED / Math.hypot(speed.x, speed.y));
   glide = { x: speed.x * limit, y: speed.y * limit };
 
   animate((elapsed) => {
@@ -1055,7 +1074,6 @@ function connectMenu() {
   element("undo").addEventListener("click", undo);
   element("redo").addEventListener("click", redo);
 
-  command("erase", () => setErasing(!erasing));
   command("add-page", addPage);
   command("go-to-page", goToPage);
   command("delete-page", deletePage);
@@ -1066,9 +1084,9 @@ function connectMenu() {
   command("predict", () => { usePrediction = !usePrediction; saveSettings(); });
   command("diagnostics", () => { statsPanel.hidden = !statsPanel.hidden; saveSettings(); showStats(); });
   element("page-cancel").addEventListener("click", () => element("page-dialog").close());
-  element("stop-erasing").addEventListener("click", () => {
-    closeMenus();
-    setErasing(false);
+  command("erase", () => {
+    erasing = !erasing;
+    element("erase").setAttribute("aria-pressed", erasing);
   });
   // On iPad, accepting any image type (even SVG) adds a menu with Photo Library and Take Photo.
   // Accepting only general types goes straight to Files. importFile checks what was chosen.
@@ -1086,7 +1104,6 @@ function updateMenu() {
   const page = pages[currentPage()];
   element("undo").disabled = !page.items.length;
   element("redo").disabled = !page.undone.length;
-  element("erase").textContent = erasing ? "Stop Erasing" : "Erase";
   element("predict").textContent = `Pen Prediction: ${usePrediction ? "On" : "Off"}`;
   element("diagnostics").textContent = statsPanel.hidden ? "Show Diagnostics" : "Hide Diagnostics";
 }
@@ -1104,11 +1121,6 @@ function showHoldMenu(at) {
   const { width, height } = holdMenu.getBoundingClientRect();
   holdMenu.style.left = `${Math.max(8, Math.min(innerWidth - width - 8, at.x - width / 2))}px`;
   holdMenu.style.top = `${Math.max(8, at.y - height - 24)}px`;
-}
-
-function setErasing(value) {
-  erasing = value;
-  element("stop-erasing").hidden = !erasing;
 }
 
 function removeItem(page, index) {
@@ -1380,24 +1392,26 @@ function percentile(list, fraction) {
 function showStats() {
   if (statsPanel.hidden) { return; }
   const number = (value, digits) => Number.isFinite(value) ? value.toFixed(digits) : "-";
-  const pair = (a, b, unit, digits = 1) => `${number(a, digits)} / ${number(b, digits)} ${unit}`;
+  const group = (values, unit, digits = 1) => `${values.map((value) => number(value, digits)).join(" / ")} ${unit}`;
+  const sizes = ({ text, images }, divisor, unit, digits) => group([text / divisor, images / divisor, (text + images) / divisor], unit, digits);
   const index = currentPage();
   const page = pages[index];
   const lines = page.items.filter((item) => item.d);
   const segments = lines.reduce((sum, line) => sum + countSegments(line.d), 0);
-  const text = toSvg(page, (id) => `images/${id}.png`).length;
-  const images = page.items.reduce((sum, item) => sum + (item.image ? imageBytes.get(item.image).length : 0), 0);
+  const book = { text: 0, images: 0 };
+  for (const { text, images } of pages.map(pageSize)) { book.text += text; book.images += images; }
   const { delays, frames, fits, samples, penTime } = measured;
   const installed = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
 
   const rows = [
     ["Page", `${index + 1} of ${pages.length}`],
     ["Lines / Curves", `${lines.length} / ${segments}`],
-    ["Page Size (Text / Images)", pair(text / 1000, images / 1000, "KB")],
-    ["Drawing Memory (Now / Peak)", pair(drawingMemory() / 1e6, measured.peakMemory / 1e6, "MB")],
+    ["Page Size (Text / Image / Total)", sizes(pageSize(page), 1e3, "KB")],
+    ["Book Size (Text / Image / Total)", sizes(book, 1e6, "MB", 2)],
+    ["Drawing Memory (Now / Peak)", group([drawingMemory() / 1e6, measured.peakMemory / 1e6], "MB")],
     ["", ""],
-    ["Draw Latency (Typical / P95)", pair(percentile(delays, 0.5), percentile(delays, 0.95), "ms")],
-    ["Refresh Rate (Screen / Pen)", pair(1000 / percentile(frames, 0.5), samples * 1000 / penTime, "Hz", 0)],
+    ["Draw Latency (Typical / P95)", group([percentile(delays, 0.5), percentile(delays, 0.95)], "ms")],
+    ["Refresh Rate (Screen / Pen)", group([1000 / percentile(frames, 0.5), samples * 1000 / penTime], "Hz", 0)],
     ["Curve Fit P95", `${number(percentile(fits, 0.95), 1)} ms`],
     ["Predicted Points", measured.predicted],
     ["Late Pen-Downs", measured.recovered],
