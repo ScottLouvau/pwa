@@ -1,35 +1,16 @@
 // Saves the notebook in IndexedDB.
 //   pages:  page index -> bytes from pageToBinary
 //   images: image id   -> PNG or SVG bytes
-import { pageToBinary } from "./binary.js";
-import { splitItems } from "./page.js";
 
 let database;
 
 export async function open() {
   const request = indexedDB.open("wordnotes", 2);
-  request.onupgradeneeded = ({ oldVersion }) => {
-    if (oldVersion === 1) {
-      convertPages(request.transaction.objectStore("pages"));
-    } else {
-      request.result.createObjectStore("pages");
-      request.result.createObjectStore("images");
-    }
+  request.onupgradeneeded = () => {
+    request.result.createObjectStore("pages");
+    request.result.createObjectStore("images");
   };
-  const blocked = new Promise((resolve, reject) => {
-    request.onblocked = () => reject(new Error("Wordnotes is open in another window. Close both, then open it again."));
-  });
-  database = await Promise.race([finished(request), blocked]);
-}
-
-// Before v11, each page was a list of { d, t } or { image, x, y, width, height }.
-// If any page fails, the upgrade is canceled and they're all left as they were.
-function convertPages(pages) {
-  pages.openCursor().onsuccess = ({ target: { result: cursor } }) => {
-    if (!cursor) { return; }
-    cursor.update(pageToBinary(splitItems(cursor.value)));
-    cursor.continue();
-  };
+  database = await finished(request);
 }
 
 // Nothing can be saved after this

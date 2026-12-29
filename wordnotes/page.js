@@ -69,8 +69,7 @@ export function pageToSvg(images, lines) {
   ].join("\n");
 }
 
-// The reverse of pageToSvg. Also reads exports from before v8, which had no pauses or image order,
-// and from v2, which had the template as an image.
+// The reverse of pageToSvg
 export function svgToPage(text) {
   const svg = new DOMParser().parseFromString(text, "image/svg+xml").documentElement;
   const writing = svg.localName === "svg"
@@ -89,7 +88,6 @@ export function svgToPage(text) {
   const images = [];
   for (const image of svg.querySelectorAll("image")) {
     const [x, y, width, height] = ["x", "y", "width", "height"].map((name) => Number(image.getAttribute(name)));
-    if (width === PAGE_WIDTH && height === PAGE_HEIGHT) { continue; }    // The v2 template
     if (![x, y].every(Number.isFinite) || !(width > 0) || !(height > 0)) { throw new Error("an image in it is damaged"); }
     const after = Math.min(lines.length, parseInt(image.getAttribute("data-after")) || 0);
     images.push({ href: image.getAttribute("href") ?? "", x, y, width, height, after });

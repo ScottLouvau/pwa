@@ -130,9 +130,8 @@ async function loadNotebook() {
     if (unused.length) { await store.deleteImages(unused); }
 
     if (!pages.length) {
-      pages = [newPage(takePenTestLines())];
+      pages = [newPage()];
       await store.savePage(0, forStorage(pages[0]));
-      localStorage.removeItem("wordnotes-pen-test");
     }
   } catch (error) {
     if (!pages.length) {
@@ -140,15 +139,6 @@ async function loadNotebook() {
       pages = [newPage()];
     }
     saveFailed(error);
-  }
-}
-
-// The first version of the app kept its one page here
-function takePenTestLines() {
-  try {
-    return JSON.parse(localStorage.getItem("wordnotes-pen-test") ?? "[]").map((d) => newLine(d));
-  } catch {
-    return [];
   }
 }
 
