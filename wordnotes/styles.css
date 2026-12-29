@@ -131,6 +131,7 @@ dialog input {
   pointer-events: none;
 }
 
+#stats dt:empty { height: 0.4em; }
 #stats dd { margin: 0; text-align: right; }
 
 #message {

@@ -46,6 +46,14 @@ export function savePage(index, items) {
   return write((pages) => pages.put(items, index));
 }
 
+// Replace every page from this index on, so that later pages move together when one is removed
+export function replacePagesFrom(index, newPages) {
+  return write((pages) => {
+    pages.delete(IDBKeyRange.lowerBound(index));
+    newPages.forEach((items, i) => pages.put(items, index + i));
+  });
+}
+
 export function deleteImages(ids) {
   return write((pages, images) => ids.forEach((id) => images.delete(id)));
 }

@@ -68,7 +68,6 @@ let redrawQueued = false;
 let holdPoint = null;
 
 let version = "not cached";
-let isPersisted = false;
 let measured = newMeasurements();
 let lastFrameAt = 0;
 let messageTimer = 0;
@@ -97,7 +96,7 @@ async function startup() {
   connectMenu();
 
   registerServiceWorker();
-  isPersisted = await navigator.storage?.persist?.().catch(() => false) ?? false;
+  navigator.storage?.persist?.().catch(() => { /* Safari may still keep the notebook */ });
   showStats();
 }
 
@@ -258,7 +257,7 @@ function visiblePages() {
   return indexes;
 }
 
-// The page that Undo, Redo and Export Page apply to: the one last written on if it's in sight, else the most visible
+// The page that Undo, Redo, Delete Page and Export Page apply to: the one last written on if it's in sight, else the most visible
 function currentPage() {
   const visible = visiblePages();
   const last = pages.indexOf(lastPage);
@@ -326,15 +325,6 @@ function drawingMemory() {
   for (const page of pages) { if (page.bitmap) { images.push(page.bitmap.canvas); } }
   for (const bitmap of imageBitmaps.values()) { if (bitmap) { images.push(bitmap); } }
   return images.reduce((sum, { width, height }) => sum + width * height * 4, 0);
-}
-
-function notebookSize() {
-  let size = 0;
-  for (const page of pages) {
-    for (const item of page.items) { size += item.d?.length ?? 0; }
-  }
-  for (const bytes of imageBytes.values()) { size += bytes.length; }
-  return size;
 }
 
 function drawPage(index) {
@@ -1068,6 +1058,7 @@ function connectMenu() {
   command("erase", () => setErasing(!erasing));
   command("add-page", addPage);
   command("go-to-page", goToPage);
+  command("delete-page", deletePage);
   command("import", () => element("import-file").click());
   command("export-page", exportPage);
   command("export-workbook", exportWorkbook);
@@ -1079,6 +1070,9 @@ function connectMenu() {
     closeMenus();
     setErasing(false);
   });
+  // On iPad, accepting any image type (even SVG) adds a menu with Photo Library and Take Photo.
+  // Accepting only general types goes straight to Files. importFile checks what was chosen.
+  if (navigator.maxTouchPoints > 0) { element("import-file").accept = "application/zip,text/xml,application/octet-stream"; }
   element("import-file").addEventListener("change", (event) => {
     const [file] = event.target.files;
     event.target.value = "";    // So the same file can be chosen again
@@ -1154,6 +1148,33 @@ function addPage() {
   savePage(page);
   select(null);
   scrollToPage(pages.length - 1);
+  showStats();
+}
+
+async function deletePage() {
+  const index = currentPage();
+  const page = pages[index];
+  const effect = pages.length === 1 ? "You'll be left with one blank page. " : "";
+  if (!confirm(`Delete page ${index + 1} of ${pages.length}? ${effect}This can't be undone.\n\nUse Export Page first if you want to keep a copy.`)) { return; }
+
+  const later = pages.slice(index + 1);
+  if (pages.length === 1) { later.push(newPage()); }
+  try {
+    await store.replacePagesFrom(index, later.map(forStorage));
+  } catch (error) {
+    alert(`The page wasn't deleted: ${error.message}`);
+    return;
+  }
+
+  // Its images are removed from storage the next time the app starts
+  stopMotion();
+  select(null);
+  forgetBitmap(page);
+  pages.splice(index, pages.length, ...later);
+  if (lastPage === page) { lastPage = null; }
+  clampView();
+  saveView();
+  queueRedraw();
   showStats();
 }
 
@@ -1358,37 +1379,30 @@ function percentile(list, fraction) {
 
 function showStats() {
   if (statsPanel.hidden) { return; }
-  const ms = (value) => Number.isNaN(value) ? "-" : `${value.toFixed(1)} ms`;
-  const kb = (bytes) => `${(bytes / 1000).toFixed(1)} KB`;
-  const mb = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
-  const yesNo = (value) => value ? "yes" : "no";
+  const number = (value, digits) => Number.isFinite(value) ? value.toFixed(digits) : "-";
+  const pair = (a, b, unit, digits = 1) => `${number(a, digits)} / ${number(b, digits)} ${unit}`;
   const index = currentPage();
   const page = pages[index];
   const lines = page.items.filter((item) => item.d);
   const segments = lines.reduce((sum, line) => sum + countSegments(line.d), 0);
+  const text = toSvg(page, (id) => `images/${id}.png`).length;
   const images = page.items.reduce((sum, item) => sum + (item.image ? imageBytes.get(item.image).length : 0), 0);
-  const frame = percentile(measured.frames, 0.5);
+  const { delays, frames, fits, samples, penTime } = measured;
   const installed = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
 
   const rows = [
-    ["Input to drawn, typical", ms(percentile(measured.delays, 0.5))],
-    ["Input to drawn, slow 5%", ms(percentile(measured.delays, 0.95))],
-    ["Screen updates", frame ? `${Math.round(1000 / frame)} per second` : "-"],
-    ["Pen samples", measured.penTime ? `${Math.round(measured.samples * 1000 / measured.penTime)} per second` : "-"],
-    ["Predicted points", measured.predicted || "none yet"],
-    ["Late pen-downs recovered", measured.recovered],
-    ["Curve fit, slow 5%", ms(percentile(measured.fits, 0.95))],
     ["Page", `${index + 1} of ${pages.length}`],
-    ["Lines / curves", `${lines.length} / ${segments}`],
-    ["Page writing", kb(toSvg(page, (id) => `images/${id}.png`).length)],
-    ["Page images", kb(images)],
-    ["Whole notebook", mb(notebookSize())],
-    ["Drawing memory, estimated", mb(drawingMemory())],
-    ["Drawing memory, highest", mb(measured.peakMemory)],
-    ["Low-latency canvas", yesNo(liveContext.getContextAttributes?.().desynchronized)],
-    ["Protected storage", yesNo(isPersisted)],
-    ["Running as", installed ? "installed app" : "browser tab"],
-    ["Version", version],
+    ["Lines / Curves", `${lines.length} / ${segments}`],
+    ["Page Size (Text / Images)", pair(text / 1000, images / 1000, "KB")],
+    ["Drawing Memory (Now / Peak)", pair(drawingMemory() / 1e6, measured.peakMemory / 1e6, "MB")],
+    ["", ""],
+    ["Draw Latency (Typical / P95)", pair(percentile(delays, 0.5), percentile(delays, 0.95), "ms")],
+    ["Refresh Rate (Screen / Pen)", pair(1000 / percentile(frames, 0.5), samples * 1000 / penTime, "Hz", 0)],
+    ["Curve Fit P95", `${number(percentile(fits, 0.95), 1)} ms`],
+    ["Predicted Points", measured.predicted],
+    ["Late Pen-Downs", measured.recovered],
+    ["", ""],
+    ["Version / Running As", `${version} / ${installed ? "app" : "browser tab"}`],
   ];
   statsPanel.replaceChildren(...rows.flatMap(([name, value]) => {
     const term = document.createElement("dt");
