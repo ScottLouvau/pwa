@@ -1,5 +1,5 @@
 // To release: change CACHE_VERSION, then run ./publish
-const CACHE_VERSION = "v6";
+const CACHE_VERSION = "v7";
 const CACHE_PREFIX = "wordnotes";
 
 const CACHE_NAME = `${CACHE_PREFIX}-${CACHE_VERSION}`;
@@ -11,6 +11,7 @@ const CACHE_URLS = [
   "./page.js",
   "./png.js",
   "./store.js",
+  "./svg.js",
   "./zip.js",
   "./app.webmanifest",
   "./pwa/icon.svg",

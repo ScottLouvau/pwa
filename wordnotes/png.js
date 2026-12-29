@@ -1,8 +1,8 @@
-// Shrinks a pasted Wordle board to a small PNG with a 32 color palette.
+// Shrinks a pasted Wordle board to a small PNG with a 16 color palette.
 import { crc32 } from "./zip.js";
 
 const MAX_WIDTH = 720;
-const PALETTE_SIZE = 32;
+const PALETTE_SIZE = 16;        // The most that fits in 4 bits per pixel
 const MAX_COLORS = 20000;       // More than this is a photo, which a small palette would ruin
 const MAX_ERROR = 8;            // Typical color error allowed, out of 255
 
@@ -57,17 +57,19 @@ async function palettePng(pixels, width, height) {
   if (Math.sqrt(error / (3 * width * height)) > MAX_ERROR) { return null; }
 
   // Each row starts with a filter byte, left at 0 for 'none'
-  const rows = new Uint8Array((width + 1) * height);
+  const rowSize = 1 + Math.ceil(width / 2);
+  const rows = new Uint8Array(rowSize * height);
   for (let y = 0, i = 0; y < height; y++) {
     for (let x = 0; x < width; x++, i += 4) {
-      rows[y * (width + 1) + x + 1] = indexOf.get(pixels[i] << 16 | pixels[i + 1] << 8 | pixels[i + 2]);
+      const index = indexOf.get(pixels[i] << 16 | pixels[i + 1] << 8 | pixels[i + 2]);
+      rows[y * rowSize + 1 + (x >> 1)] |= x % 2 ? index : index << 4;
     }
   }
 
   const header = new Uint8Array(13);
   new DataView(header.buffer).setUint32(0, width);
   new DataView(header.buffer).setUint32(4, height);
-  header.set([8, 3, 0, 0, 0], 8);   // 8 bits per pixel, palette color
+  header.set([4, 3, 0, 0, 0], 8);   // 4 bits per pixel, palette color
 
   return join([
     Uint8Array.of(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A),

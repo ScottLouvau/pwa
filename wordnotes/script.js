@@ -3,6 +3,7 @@ import {
 } from "./ink.js";
 import { pageToSvg, svgToPage, drawTemplate, OUTSIDE_COLOR } from "./page.js";
 import { shrinkImage } from "./png.js";
+import { SVG_TYPE, readSvg, imageType, decodeImage } from "./svg.js";
 import { zip, unzip } from "./zip.js";
 import * as store from "./store.js";
 
@@ -46,7 +47,7 @@ const statsPanel = element("stats");
 //   image: { image, x, y, width, height }
 // 'undone' holds { item, index } so that redo puts things back exactly where they were.
 let pages = [];
-const imageBytes = new Map();           // image id -> PNG bytes
+const imageBytes = new Map();           // image id -> PNG or SVG bytes
 const imageBitmaps = new Map();         // image id -> decoded image, or null while decoding
 let lastPage = null;                    // The page most recently written on
 
@@ -100,7 +101,7 @@ async function startup() {
   document.addEventListener("visibilitychange", () => { if (document.hidden) { saveView(); } });
   document.addEventListener("paste", (event) => {
     const file = [...event.clipboardData.files].find((f) => f.type.startsWith("image/"));
-    if (file) { placeImage(file); }
+    if (file) { pasteImage(null, file).catch(pasteFailed); }    // Browsers don't offer an SVG here
   });
   connectMenu();
 
@@ -433,7 +434,7 @@ function drawContents(context, page) {
 function decodedImage(id) {
   if (!imageBitmaps.has(id)) {
     imageBitmaps.set(id, null);
-    createImageBitmap(new Blob([imageBytes.get(id)], { type: "image/png" })).then((bitmap) => {
+    decodeImage(imageBytes.get(id)).then((bitmap) => {
       imageBitmaps.set(id, bitmap);
       pages.filter((page) => page.items.some((item) => item.image === id)).forEach(forgetBitmap);
       queueRedraw();
@@ -1066,21 +1067,29 @@ async function pasteFromClipboard(position) {
   try {
     if (!navigator.clipboard?.read) { throw new Error("this browser doesn't allow it"); }
     for (const item of await navigator.clipboard.read()) {
-      const type = item.types.find((t) => t.startsWith("image/"));
-      if (type) {
-        await placeImage(await item.getType(type), position);
-        return;
-      }
+      const type = item.types.find((t) => t.startsWith("image/") && t !== SVG_TYPE);
+      const svg = item.types.includes(SVG_TYPE) ? await (await item.getType(SVG_TYPE)).text() : "";
+      if (await pasteImage(svg, type && await item.getType(type), position)) { return; }
     }
     showMessage("There's no image on the clipboard");
   } catch (error) {
-    if (error.name !== "NotAllowedError") { showMessage(`Couldn't paste: ${error.message}`); }
+    pasteFailed(error);
   }
 }
 
+function pasteFailed(error) {
+  if (error.name !== "NotAllowedError") { showMessage(`Couldn't paste: ${error.message}`); }
+}
+
+// Use the SVG if there's a good one, or else the other image. Returns whether there was either.
+async function pasteImage(svg, blob, position) {
+  const image = (svg && readSvg(svg)) || (blob && await shrinkImage(blob));
+  if (image) { placeImage(image, position); }
+  return Boolean(image);
+}
+
 // Put the image in the first open board spot on the page that was pressed, or else the last page
-async function placeImage(blob, position) {
-  const image = await shrinkImage(blob);
+function placeImage(image, position) {
   const id = nextImageId();
   imageBytes.set(id, image.bytes);
 
@@ -1482,7 +1491,7 @@ function readPage(bytes, images, nextId, findImage) {
   const page = svgToPage(new TextDecoder().decode(bytes));
   const items = page.images.map(({ href, x, y, width, height }) => {
     const data = findImage(href);
-    if (data?.[0] !== 0x89 || data[1] !== 0x50) { throw new Error("an image in it is missing or damaged"); }    // PNG files start this way
+    if (!imageType(data)) { throw new Error("an image in it is missing or damaged"); }
     images.set(nextId, data);
     return { image: nextId++, x, y, width, height };
   });
@@ -1491,7 +1500,7 @@ function readPage(bytes, images, nextId, findImage) {
 
 function fromDataUrl(url) {
   const [type, data] = url.split(",");
-  return type === "data:image/png;base64" ? Uint8Array.from(atob(data), (c) => c.charCodeAt(0)) : null;
+  return ["data:image/png;base64", `data:${SVG_TYPE};base64`].includes(type) ? Uint8Array.from(atob(data), (c) => c.charCodeAt(0)) : null;
 }
 
 // ---- Export ----
@@ -1512,11 +1521,12 @@ function exportPage() {
 function exportWorkbook() {
   const encoder = new TextEncoder();
   const used = new Set(pages.flatMap((page) => page.items.map((item) => item.image)));
+  const imageName = (id) => `images/${id}.${imageType(imageBytes.get(id)) === SVG_TYPE ? "svg" : "png"}`;
   const files = [
-    ...[...imageBytes].filter(([id]) => used.has(id)).map(([id, bytes]) => ({ name: `images/${id}.png`, bytes })),
+    ...[...imageBytes].filter(([id]) => used.has(id)).map(([id, bytes]) => ({ name: imageName(id), bytes })),
     ...pages.map((page, i) => ({
       name: `page-${pageNumber(i)}.svg`,
-      bytes: encoder.encode(toSvg(page, (id) => `images/${id}.png`)),
+      bytes: encoder.encode(toSvg(page, imageName)),
     })),
   ];
   const now = new Date();
@@ -1529,7 +1539,7 @@ const pageNumber = (index) => String(index + 1).padStart(3, "0");
 function toDataUrl(bytes) {
   let text = "";
   for (let i = 0; i < bytes.length; i += 8192) { text += String.fromCharCode(...bytes.subarray(i, i + 8192)); }
-  return `data:image/png;base64,${btoa(text)}`;
+  return `data:${imageType(bytes)};base64,${btoa(text)}`;
 }
 
 async function share(file) {

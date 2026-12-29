@@ -526,11 +526,17 @@ function toClipboardImage() {
   context.textAlign = "left";
   context.textBaseline = "alphabetic";
 
+  // Build the same board as an SVG along the way
+  const tilePaths = {};
+  let svgText = "";
+
   // Draw board tiles for guesses
   let responses = guesses.map((guess, index) => getResponse(guess, answer));
   for (let i = 0; i < (guesses.length - 1); i++) {
     let guess = guesses[i] || "";
     let response = responses[i] || [];
+    let lefts = [];
+    let bottoms = [];
 
     for (let j = 0; j < WORD_LENGTH; j++) {
       const letter = guess[j].toLocaleUpperCase();
@@ -550,11 +556,28 @@ function toClipboardImage() {
 
       context.fillStyle = "white";
       context.fillText(letter, letter_left, letter_bottom);
+
+      tilePaths[color] = (tilePaths[color] || "") + `M${tile_left} ${tile_top}h${TILE_SIZE}v${TILE_SIZE}h-${TILE_SIZE}z`;
+      lefts.push(Math.round(letter_left * 10) / 10);
+      bottoms.push(Math.round(letter_bottom * 10) / 10);
     }
+
+    svgText += `<text x="${lefts.join(" ")}" y="${bottoms.join(" ")}">${guess.toLocaleUpperCase()}</text>`;
   }
 
-  // Copy canvas contents to clipboard
-  navigator.clipboard.write([new ClipboardItem({ "image/png": toBlobPromise(canvas) })])
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${canvas.width}" height="${canvas.height}">`
+    + `<path fill="hsl(240, 3%, 7%)" d="M0 0h${canvas.width}v${canvas.height}H0z"/>`
+    + Object.entries(tilePaths).map(([color, d]) => `<path fill="${color}" d="${d}"/>`).join("")
+    + `<g fill="white" font-family="Arial" font-weight="bold" font-size="66">${svgText}</g></svg>`;
+
+  // PNG goes first, so that apps which take the first format they know still get it
+  const formats = { "image/png": toBlobPromise(canvas) };
+  if (ClipboardItem.supports?.("image/svg+xml")) {
+    formats["image/svg+xml"] = new Blob([svg], { type: "image/svg+xml" });
+  }
+
+  // Copy the board to the clipboard
+  navigator.clipboard.write([new ClipboardItem(formats)])
     .then(() => showAlert("Image Copied"))
     .catch((error) => showAlert(`Error: ${error}`));
 }

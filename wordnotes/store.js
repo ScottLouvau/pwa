@@ -1,6 +1,6 @@
 // Saves the notebook in IndexedDB.
 //   pages:  page index -> [{ d } or { image, x, y, width, height }, ...] in the order added
-//   images: image id   -> PNG bytes
+//   images: image id   -> PNG or SVG bytes
 
 let database;
 
