@@ -70,6 +70,7 @@ button:disabled { color: hsl(240, 2%, 45%); }
 }
 
 #toolbar button[aria-pressed="true"] { background-color: #b3261e; }
+#toolbar #lasso[aria-pressed="true"] { background-color: #0a6cd6; }
 
 .popup {
   position: fixed;
@@ -90,6 +91,8 @@ button:disabled { color: hsl(240, 2%, 45%); }
 
 #menu > button { display: block; width: 100%; text-align: left; }
 #menu .pair button { text-align: left; }
+
+#hold-menu { white-space: nowrap; }
 
 hr {
   margin: 0.3em 0;

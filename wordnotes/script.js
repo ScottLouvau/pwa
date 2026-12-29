@@ -1,4 +1,6 @@
-import { strokeToPath, countSegments, pathToPoints, distanceToPoints, PAGE_WIDTH, PAGE_HEIGHT, LINE_WIDTH } from "./ink.js";
+import {
+  strokeToPath, countSegments, pathToPoints, distanceToPoints, movePath, boundsOf, isInside, PAGE_WIDTH, PAGE_HEIGHT, LINE_WIDTH,
+} from "./ink.js";
 import { pageToSvg, svgToPage, drawTemplate, OUTSIDE_COLOR } from "./page.js";
 import { shrinkImage } from "./png.js";
 import { zip, unzip } from "./zip.js";
@@ -23,6 +25,9 @@ const SLOW_PAN = 1000;                  // Nor do pans that would take this long
 const PULL_TO_ADD = 140;                // Drag this far past the end to add a page
 const ERASER_RADIUS = 16;               // On screen, so zooming in erases more precisely
 const HANDLE_RADIUS = 9;
+const LASSO_SPACING = 2;                // Drop lasso points closer together than this
+const LASSO_REACH = 16;                 // A finger this close outside the lasso still moves what's in it
+const SELECTION_COLOR = "#0a84ff";
 
 const MAX_BITMAP_PIXELS = 8e6;          // Per page. Zoomed in past this, pages are redrawn from their paths.
 
@@ -52,8 +57,9 @@ let pixelRatio = 1;
 
 let stroke = null;                      // { pointerId, page, points, predicted, drawn, newestAt, startedAt }
 let eraser = null;                      // { pointerId, at, changed }
+let lasso = null;                       // { pointerId, moving, at, points }, with points measured from the first page's corner
 let ignoredPen = null;                  // A pen that landed outside the pages
-let erasing = false;
+let tool = "pen";                       // Or "erase" or "lasso"
 let usePrediction = true;
 let penLiftedAt = -Infinity;
 let drewThisFrame = false;
@@ -65,7 +71,8 @@ let gesture = null;                     // What the current touches are doing
 let motion = null;                      // Running animation: (now, elapsed) => keep going?
 let motionAt = 0;
 let glide = { x: 0, y: 0 };             // Current glide speed, in pixels per millisecond
-let selected = null;                    // { page, item } for the image being adjusted
+let selected = null;                    // { page, item } for the image being adjusted, or
+                                        // { page, lines, outline, offset } for lines in a lasso. offset is how far they've been dragged.
 let redrawQueued = false;
 let holdPoint = null;
 
@@ -209,6 +216,7 @@ function resize() {
   clampView();
   redraw();
   if (stroke) { stroke.drawn = null; drawLive(); }
+  if (lasso) { drawLasso(0); }
 }
 
 function clampView() {
@@ -243,6 +251,11 @@ function pageAt(event) {
   if (index < 0 || index >= pages.length) { return -1; }
   const [x, y] = toPage(event, index);
   return x >= 0 && x <= PAGE_WIDTH && y >= 0 && y <= PAGE_HEIGHT ? index : -1;
+}
+
+// The page nearest to a height measured from the first page's corner
+function pageNear(y) {
+  return Math.max(0, Math.min(pages.length - 1, Math.floor((y + MARGIN / 2) / PAGE_STEP)));
 }
 
 function visibleHeight(index) {
@@ -360,7 +373,9 @@ function drawPage(index) {
   usePageCoordinates(pageContext, index);
   drawContents(pageContext, page);
   pageContext.restore();
-  if (selected?.page === page) { drawSelection(index); }
+  if (selected?.page === page) {
+    if (selected.lines) { drawSelectedLines(index); } else { drawSelection(); }
+  }
 }
 
 function renderBitmap(page, scale) {
@@ -411,7 +426,7 @@ function drawContents(context, page) {
   }
   setPen(context);
   for (const item of page.items) {
-    if (item.d) { context.stroke(linePath(item)); }
+    if (item.d && !selected?.lines?.has(item)) { context.stroke(linePath(item)); }
   }
 }
 
@@ -456,11 +471,7 @@ function drawLive() {
   liveContext.stroke();
   liveContext.restore();
 
-  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
-  for (const [x, y] of points) {
-    left = Math.min(left, x); right = Math.max(right, x);
-    top = Math.min(top, y); bottom = Math.max(bottom, y);
-  }
+  const { left, top, right, bottom } = boundsOf(points);
   stroke.drawn = [left, top, right - left, bottom - top];
 }
 
@@ -474,12 +485,13 @@ function clearLive() {
 // ---- Pointer input ----
 
 const isPen = (event) => event.pointerType !== "touch";   // A mouse draws too, for desktop testing
+const isPenBusy = () => Boolean(stroke || eraser || lasso);
 
 function onPointerDown(event) {
   closeMenus();
   if (isPen(event)) {
-    if (event.button === 0 && !stroke && !eraser) { penDown(event); }
-  } else if (!stroke && !eraser && performance.now() - penLiftedAt > PALM_DELAY) {
+    if (event.button === 0 && !isPenBusy()) { penDown(event); }
+  } else if (!isPenBusy() && performance.now() - penLiftedAt > PALM_DELAY) {
     touchDown(event);
   }
 }
@@ -491,7 +503,9 @@ function onPointerMove(event) {
     penMove(event);
   } else if (eraser?.pointerId === event.pointerId) {
     eraseTo(event);
-  } else if (!stroke && !eraser && ignoredPen !== event.pointerId && event.pointerType === "pen" && (event.buttons & 1)) {
+  } else if (lasso?.pointerId === event.pointerId) {
+    lassoTo(event);
+  } else if (!isPenBusy() && ignoredPen !== event.pointerId && event.pointerType === "pen" && (event.buttons & 1)) {
     // The pen is touching but Safari never sent its pointerdown: start here instead of losing the line
     measured.recovered++;
     penDown(event);
@@ -504,6 +518,8 @@ function onPointerUp(event) {
     endStroke();
   } else if (eraser?.pointerId === event.pointerId) {
     endErase();
+  } else if (lasso?.pointerId === event.pointerId) {
+    endLasso();
   } else if (ignoredPen === event.pointerId) {
     ignoredPen = null;
   } else if (touches.has(event.pointerId)) {
@@ -523,10 +539,16 @@ function penDown(event) {
   endTouches();
   stopMotion();
   pull = 0;
-  select(null);
+  const moving = tool === "lasso" && isInLasso(event, 0);
+  if (!moving) { select(null); }
   if (redrawQueued) { redraw(); }
 
-  if (erasing) {
+  if (tool === "lasso") {
+    lasso = { pointerId: event.pointerId, moving, at: { x: event.clientX, y: event.clientY }, points: [toPage(event, 0)] };
+    return;
+  }
+
+  if (tool === "erase") {
     eraser = { pointerId: event.pointerId, at: null, changed: new Set() };
     eraseTo(event);
     return;
@@ -644,8 +666,7 @@ function eraseAt(position) {
   for (let i = page.items.length - 1; i >= 0; i--) {
     const item = page.items[i];
     if (!item.d) { continue; }    // Images are only removed with their own button
-    item.points ??= pathToPoints(item.d);
-    if (distanceToPoints(point, item.points) <= reach) {
+    if (distanceToPoints(point, linePoints(item)) <= reach) {
       removeItem(page, i);
       eraser.changed.add(page);
       queueRedraw();
@@ -684,7 +705,150 @@ function endErase() {
   showStats();
 }
 
-// ---- Touch: pan, zoom, press and hold, adjust images ----
+// ---- Lasso ----
+
+function lassoTo(event) {
+  if (lasso.moving) {
+    moveLines(event.clientX - lasso.at.x, event.clientY - lasso.at.y);
+    lasso.at = { x: event.clientX, y: event.clientY };
+    return;
+  }
+
+  const { points } = lasso;
+  const from = points.length - 1;
+  const coalesced = event.getCoalescedEvents?.() ?? [];
+  for (const sample of coalesced.length ? coalesced : [event]) {
+    const [x, y] = toPage(sample, 0);
+    const [lastX, lastY] = points[points.length - 1];
+    if (Math.hypot(x - lastX, y - lastY) * view.scale >= LASSO_SPACING) { points.push([x, y]); }
+  }
+  if (points.length > from + 1) { drawLasso(from); }
+}
+
+function endLasso() {
+  const { moving, points } = lasso;
+  lasso = null;
+  penLiftedAt = performance.now();
+  if (moving) {
+    dropLines();
+    return;
+  }
+
+  liveContext.setTransform(1, 0, 0, 1, 0, 0);
+  liveContext.clearRect(0, 0, liveCanvas.width, liveCanvas.height);
+
+  // It may have started in the space around a page, so go by where the middle of it is
+  const { top, bottom } = boundsOf(points);
+  const index = pageNear((top + bottom) / 2);
+  const page = pages[index];
+  const outline = points.map(([x, y]) => [x, y - index * PAGE_STEP]);
+  const lines = page.items.filter((item) => item.d && linePoints(item).every((point) => isInside(point, outline)));
+  if (lines.length) { selectLines(page, lines, outline); }
+}
+
+function selectLines(page, lines, outline) {
+  lastPage = page;
+  select({ page, lines: new Set(lines), outline, offset: { x: 0, y: 0 } });
+}
+
+// Whether a screen position is in the lasso, or within 'reach' pixels of it
+function isInLasso(position, reach) {
+  if (!selected?.lines) { return false; }
+  const { page, outline } = selected;
+  const point = toPage(position, pages.indexOf(page));
+  return isInside(point, outline) || distanceToPoints(point, [...outline, outline[0]]) * view.scale < reach;
+}
+
+function moveLines(dx, dy) {
+  if (!selected?.lines) { return; }
+  selected.offset.x += dx / view.scale;
+  selected.offset.y += dy / view.scale;
+  queueRedraw();
+}
+
+function dropLines() {
+  if (!selected?.lines) { return; }
+  const { page, lines, outline, offset } = selected;
+  const [dx, dy] = limitMove(lines, offset.x, offset.y);
+  selected.offset = { x: 0, y: 0 };
+  queueRedraw();
+  if (!dx && !dy) { return; }
+
+  for (const line of lines) { Object.assign(line, newLine(movePath(line.d, dx, dy))); }
+  selected.outline = moveOutline(outline, dx, dy);
+  lastPage = page;
+  savePage(page);
+}
+
+// Paste the lines in the lasso on whichever page was pressed, and select them there instead
+function pasteCopy(position) {
+  closeMenus();
+  if (!selected?.lines) { return; }
+  const index = pageNear(toPage(position, 0)[1]);
+  const page = pages[index];
+  const [x, y] = toPage(position, index);
+  const { left, top, right, bottom } = linesBounds(selected.lines);
+  const [dx, dy] = limitMove(selected.lines, x - (left + right) / 2, y - (top + bottom) / 2);
+
+  const copies = [...selected.lines].map((line) => newLine(movePath(line.d, dx, dy)));
+  page.items.push(...copies);
+  page.undone = [];
+  selectLines(page, copies, moveOutline(selected.outline, dx, dy));
+  savePage(page);
+  showStats();
+}
+
+// Shorten a move that would take lines off the page, and round it as paths are, so lines stay in step
+function limitMove(lines, dx, dy) {
+  const { left, top, right, bottom } = linesBounds(lines);
+  const limit = (move, start, end, size) => Math.max(Math.min(0, -start), Math.min(Math.max(0, size - end), move));
+  const round = (n) => Math.round(n * 10) / 10;
+  return [round(limit(dx, left, right, PAGE_WIDTH)), round(limit(dy, top, bottom, PAGE_HEIGHT))];
+}
+
+const linePoints = (line) => line.points ??= pathToPoints(line.d);
+const linesBounds = (lines) => boundsOf([...lines].flatMap(linePoints));
+const moveOutline = (outline, dx, dy) => outline.map(([x, y]) => [x + dx, y + dy]);
+
+// Draw the part of the lasso from this point on
+function drawLasso(from) {
+  if (lasso.moving) { return; }
+  liveContext.save();
+  traceOutline(liveContext, 0, lasso.points.slice(from));
+  liveContext.stroke();
+  liveContext.restore();
+}
+
+function drawSelectedLines(index) {
+  const { lines, outline, offset } = selected;
+  pageContext.save();
+  usePageCoordinates(pageContext, index);
+  pageContext.translate(offset.x, offset.y);
+  pageContext.strokeStyle = SELECTION_COLOR;
+  for (const line of lines) { pageContext.stroke(linePath(line)); }
+  pageContext.restore();
+
+  pageContext.save();
+  traceOutline(pageContext, index, moveOutline(outline, offset.x, offset.y));
+  pageContext.closePath();
+  pageContext.setLineDash([6, 5]);
+  pageContext.stroke();
+  pageContext.restore();
+}
+
+// Not clipped to the page, because a lasso can go around writing at its edge
+function traceOutline(context, index, points) {
+  const origin = pageOrigin(index);
+  context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  context.lineWidth = 1.5;
+  context.lineCap = "round";
+  context.lineJoin = "round";
+  context.strokeStyle = SELECTION_COLOR;
+  context.beginPath();
+  for (const [x, y] of points) { context.lineTo(origin.x + x * view.scale, origin.y + y * view.scale); }
+}
+
+// ---- Touch: pan, zoom, press and hold, adjust what's selected ----
 
 function touchDown(event) {
   capture(event);
@@ -696,12 +860,13 @@ function touchDown(event) {
     const carried = { ...glide };
     stopMotion();
     gesture = { mode: null, start: at, startedAt: event.timeStamp, trail: [], carried, wasGliding, holdTimer: 0 };
-    if (!wasGliding && performance.now() - penLiftedAt > HOLD_AFTER_PEN) {
+    // With a lasso, a copy may be wanted right away
+    if (!wasGliding && (selected?.lines || performance.now() - penLiftedAt > HOLD_AFTER_PEN)) {
       gesture.holdTimer = setTimeout(() => showHoldMenu(at), HOLD_TIME);
     }
   } else if (gesture) {
     clearTimeout(gesture.holdTimer);
-    finishImage();
+    finishAdjusting();
     gesture.mode = "pan";
     gesture.trail = [];
   }
@@ -716,7 +881,7 @@ function touchMove(event) {
     if (Math.hypot(now.x - last.x, now.y - last.y) < PAN_THRESHOLD) { return; }
     // Start moving from here, so the page doesn't jump by the threshold
     clearTimeout(gesture.holdTimer);
-    gesture.mode = imageActionAt(gesture.start) ?? "pan";
+    gesture.mode = selectionActionAt(gesture.start) ?? "pan";
     touches.set(event.pointerId, now);
     return;
   }
@@ -726,7 +891,7 @@ function touchMove(event) {
   touches.set(event.pointerId, now);
 
   if (gesture.mode === "move" || gesture.mode === "resize") {
-    adjustImage(dx, dy);
+    adjustSelection(dx, dy);
   } else if (other) {
     zoom(last, now, other);
   } else {
@@ -746,7 +911,7 @@ function touchUp(event) {
 
   const ended = gesture;
   clearTimeout(ended.holdTimer);
-  finishImage();
+  finishAdjusting();
   gesture = null;
 
   if (ended.mode === "pan") {
@@ -768,7 +933,7 @@ function touchUp(event) {
 function endTouches() {
   if (gesture) {
     clearTimeout(gesture.holdTimer);
-    finishImage();
+    finishAdjusting();
     if (gesture.mode === "pan") { queueRedraw(); }
   }
   touches.clear();
@@ -956,14 +1121,17 @@ function keepOnPage(item) {
 }
 
 function select(selection) {
-  if (selected?.item === selection?.item) { return; }
+  const target = (s) => s?.item ?? s?.lines;
+  if (target(selected) === target(selection)) { return; }
   if (selected) { forgetBitmap(selected.page); }
   selected = selection;
   queueRedraw();
 }
 
 function selectAt(start) {
-  if (imageActionAt(start) === "delete") {
+  const action = selectionActionAt(start);
+  if (action === "move" && selected.lines) { return; }
+  if (action === "delete") {
     const { page, item } = selected;
     select(null);
     removeItem(page, page.items.indexOf(item));
@@ -989,9 +1157,10 @@ function selectionCorners() {
   };
 }
 
-// What a touch at this place does to the selected image, if anything
-function imageActionAt(start) {
+// What a touch at this place does to what's selected, if anything
+function selectionActionAt(start) {
   if (!selected) { return null; }
+  if (selected.lines) { return isInLasso({ clientX: start.x, clientY: start.y }, LASSO_REACH) ? "move" : null; }
   const x = start.x - bounds.left, y = start.y - bounds.top;
   const { left, top, right, bottom } = selectionCorners();
   if (Math.hypot(x - right, y - bottom) < 24) { return "resize"; }
@@ -999,7 +1168,12 @@ function imageActionAt(start) {
   return x >= left && x <= right && y >= top && y <= bottom ? "move" : null;
 }
 
-function adjustImage(dx, dy) {
+function adjustSelection(dx, dy) {
+  if (!selected) { return; }
+  if (selected.lines) {
+    moveLines(dx, dy);
+    return;
+  }
   const { item } = selected;
   if (gesture.mode === "move") {
     item.x += dx / view.scale;
@@ -1013,8 +1187,13 @@ function adjustImage(dx, dy) {
   }
 }
 
-function finishImage() {
+function finishAdjusting() {
   if (gesture?.mode !== "move" && gesture?.mode !== "resize") { return; }
+  if (!selected || selected.lines) {
+    gesture.mode = "held";
+    dropLines();
+    return;
+  }
   const { page, item } = selected;
   const near = (a, b) => Math.abs(a - b) < SNAP;
   const top = BOARD.tops.find((t) => near(item.y, t));
@@ -1084,10 +1263,8 @@ function connectMenu() {
   command("predict", () => { usePrediction = !usePrediction; saveSettings(); });
   command("diagnostics", () => { statsPanel.hidden = !statsPanel.hidden; saveSettings(); showStats(); });
   element("page-cancel").addEventListener("click", () => element("page-dialog").close());
-  command("erase", () => {
-    erasing = !erasing;
-    element("erase").setAttribute("aria-pressed", erasing);
-  });
+  command("erase", () => toggleTool("erase"));
+  command("lasso", () => toggleTool("lasso"));
   // On iPad, accepting any image type (even SVG) adds a menu with Photo Library and Take Photo.
   // Accepting only general types goes straight to Files. importFile checks what was chosen.
   if (navigator.maxTouchPoints > 0) { element("import-file").accept = "application/zip,text/xml,application/octet-stream"; }
@@ -1097,7 +1274,14 @@ function connectMenu() {
     if (file) { importFile(file); }
   });
   element("paste").addEventListener("click", () => pasteFromClipboard(null));
+  element("hold-copy").addEventListener("click", () => pasteCopy(holdPoint));
   element("hold-paste").addEventListener("click", () => pasteFromClipboard(holdPoint));
+}
+
+function toggleTool(name) {
+  tool = tool === name ? "pen" : name;
+  for (const id of ["erase", "lasso"]) { element(id).setAttribute("aria-pressed", tool === id); }
+  if (selected?.lines) { select(null); }
 }
 
 function updateMenu() {
@@ -1117,6 +1301,7 @@ function showHoldMenu(at) {
   if (!gesture || gesture.mode !== null) { return; }
   gesture.mode = "held";
   holdPoint = { clientX: at.x, clientY: at.y };
+  element("hold-copy").hidden = !selected?.lines;
   holdMenu.hidden = false;
   const { width, height } = holdMenu.getBoundingClientRect();
   holdMenu.style.left = `${Math.max(8, Math.min(innerWidth - width - 8, at.x - width / 2))}px`;
@@ -1131,7 +1316,7 @@ function removeItem(page, index) {
 
 function undo() {
   const page = pages[currentPage()];
-  if (stroke || !page.items.length) { return; }
+  if (isPenBusy() || !page.items.length) { return; }
   select(null);
   removeItem(page, page.items.length - 1);
   itemsChanged(page);
@@ -1139,7 +1324,7 @@ function undo() {
 
 function redo() {
   const page = pages[currentPage()];
-  if (stroke || !page.undone.length) { return; }
+  if (isPenBusy() || !page.undone.length) { return; }
   const { item, index } = page.undone.pop();
   page.items.splice(index, 0, item);
   forgetBitmap(page);

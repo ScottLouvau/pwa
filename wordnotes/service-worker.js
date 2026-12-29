@@ -1,5 +1,5 @@
 // To release: change CACHE_VERSION, then run ./publish
-const CACHE_VERSION = "v5";
+const CACHE_VERSION = "v6";
 const CACHE_PREFIX = "wordnotes";
 
 const CACHE_NAME = `${CACHE_PREFIX}-${CACHE_VERSION}`;

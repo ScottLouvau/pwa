@@ -61,6 +61,38 @@ export function distanceToPoints(point, points) {
   return nearest;
 }
 
+// The same path somewhere else. Only its start changes, because the rest is relative to that.
+export function movePath(path, dx, dy) {
+  const [, start, rest] = /^M([-\d. ]+)(.*)$/.exec(path);
+  const [x, y] = start.match(/-?(\d+\.?\d*|\.\d+)/g).map(Number);
+  return "M" + join([Math.round((x + dx) * PRECISION), Math.round((y + dy) * PRECISION)]) + rest;
+}
+
+export function boundsOf(points) {
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  for (const [x, y] of points) {
+    left = Math.min(left, x); right = Math.max(right, x);
+    top = Math.min(top, y); bottom = Math.max(bottom, y);
+  }
+  return { left, top, right, bottom };
+}
+
+// Whether a point is inside a loop, which is closed with a straight line if its ends don't meet.
+// Counts turns around the point, so parts of the loop that overlap are still inside.
+export function isInside([x, y], loop) {
+  let turns = 0;
+  let [ax, ay] = loop[loop.length - 1];
+  for (const [bx, by] of loop) {
+    if ((ay <= y) !== (by <= y)) {
+      const side = (bx - ax) * (y - ay) - (x - ax) * (by - ay);
+      if (by > ay && side > 0) { turns++; }
+      if (by < ay && side < 0) { turns--; }
+    }
+    ax = bx; ay = by;
+  }
+  return turns !== 0;
+}
+
 // Remove near-duplicate samples, then lightly average neighbors to hide sensor jitter.
 function clean(samples) {
   const kept = [samples[0]];
