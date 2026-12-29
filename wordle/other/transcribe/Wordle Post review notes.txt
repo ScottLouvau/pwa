@@ -1,20 +1,3 @@
-wordle-post-001-010:
-Page 2, 4/5/2024: Handwritten month resembles 4; please verify date.
-5/8/2024 Game 2 Turn 2: SHOWN, SNOWY and SYNOD appear in a starred left-column group; whether this is an exploratory group is uncertain.
-5/15/2024 Game 1 Turn 2: The small starred F and arrow near PINCH may indicate FINCH; omitted pending review.
-5/16/2024 Game 2 Turn 2: PALER has a question mark to its right; omitted pending review.
-
-wordle-post-011-020:
-5/19/2024, Game 1, Turn 2: Small alternate initial letters on _ITCH are difficult to distinguish and are omitted pending review.
-5/19/2024, Game 2, Turn 3: Small alternatives in RA_A_ group are unclear; omitted pending review.
-5/23/2024, Game 2, Turn 2: Assignment of the QUASH and subsequent candidate group to turns needs review.
-5/28/2024, Game 1, Turn 2: FINSY and MINSK appear exploratory or marked as rejected; omitted pending review.
-5/29/2024, Game 2, Turn 2: Small initial alternatives on DRIED require confirmation.
-
-wordle-post-021-030:
-5/30/2024, Game 1, Turn 3: The small initial letters next to UMMY may be a position map rather than a candidate list; their order is also uncertain.
-6/2/2024, Game 1, Turn 2: Other handwritten letter arrangements under BRAVO may be exploratory or incomplete; omitted pending review.
-6/8/2024, Game 1, Turn 2: Small B above FENCE appears marked with a question mark; BENCE omitted.
 
 wordle-post-031-040:
 6/16/2024 Game 1 Turn 2: BRINY is starred and separated from the other candidates; its status is uncertain.
