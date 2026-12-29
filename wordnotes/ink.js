@@ -5,9 +5,12 @@ export const PAGE_WIDTH = 756;
 export const PAGE_HEIGHT = 1188;
 export const LINE_WIDTH = 1.8;
 
-const FIT_TOLERANCE = 0.25;   // Farthest a fitted curve may be from the samples
+const FIT_TOLERANCE = 0.35;   // Farthest a fitted curve may be from the samples
 const MIN_SPACING = 0.15;     // Drop samples closer together than this
 const TANGENT_SPAN = 0.8;     // Measure line direction over at least this distance
+const MAX_HOOK = 2;           // Trim at most this much from each end of a line,
+const MAX_HOOK_PART = 0.25;   // and at most this part of its length
+const HOOK_TURN = 0.5;        // A hook turns by more than 60 degrees (this is the cosine)
 const PRECISION = 10;         // Path coordinates are rounded to 1/PRECISION
 
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
@@ -29,7 +32,7 @@ export function strokeToPath(samples) {
 export function countSegments(path) {
   // Each cubic segment is six numbers, after the two in the 'M'
   const curves = path.split("c")[1];
-  return curves ? curves.match(/-?[\d.]+/g).length / 6 : 1;
+  return curves ? curves.match(/-?(\d+\.?\d*|\.\d+)/g).length / 6 : 1;
 }
 
 // Points along a path from strokeToPath, close enough together to test what touches it
@@ -93,12 +96,13 @@ export function isInside([x, y], loop) {
   return turns !== 0;
 }
 
-// Remove near-duplicate samples, then lightly average neighbors to hide sensor jitter.
+// Remove near-duplicate samples and hooks, then lightly average neighbors to hide sensor jitter.
 function clean(samples) {
-  const kept = [samples[0]];
+  let kept = [samples[0]];
   for (const p of samples) {
     if (distance(p, kept[kept.length - 1]) >= MIN_SPACING) { kept.push(p); }
   }
+  kept = trimHook(trimHook(kept).reverse()).reverse();
 
   return kept.map((p, i) => {
     if (i === 0 || i === kept.length - 1) { return p; }
@@ -107,11 +111,35 @@ function clean(samples) {
   });
 }
 
+// Remove the small hook the pen makes at the end of a line as it lifts (or lands, if 'points' is reversed).
+// Round caps would turn it into a bump.
+function trimHook(points) {
+  let total = 0;
+  for (let i = 1; i < points.length; i++) { total += distance(points[i], points[i - 1]); }
+  let allowed = Math.min(MAX_HOOK, total * MAX_HOOK_PART);
+  let end = points.length - 1;
+
+  // Cut at the sharpest turn near the end, then look again, because a hook can have several turns
+  while (true) {
+    let sharpest = HOOK_TURN, corner = -1, cornerLength = 0, length = 0;
+    for (let i = end - 1; i > 0; i--) {
+      length += distance(points[i], points[i + 1]);
+      if (length > allowed) { break; }
+      const back = direction(points, i, 0), ahead = direction(points, i, end, Infinity);
+      const straightness = -dot(back, ahead);
+      if (straightness < sharpest) { sharpest = straightness; corner = i; cornerLength = length; }
+    }
+    if (corner < 0) { return points.slice(0, end + 1); }
+    end = corner;
+    allowed -= cornerLength;
+  }
+}
+
 // Unit vector leaving points[from] toward points[to]
-function direction(points, from, to) {
+function direction(points, from, to, span = TANGENT_SPAN) {
   const step = Math.sign(to - from);
   let i = from + step;
-  while (i !== to && distance(points[i], points[from]) < TANGENT_SPAN) { i += step; }
+  while (i !== to && distance(points[i], points[from]) < span) { i += step; }
   const d = sub(points[i], points[from]);
   const length = Math.hypot(...d) || 1;
   return [d[0] / length, d[1] / length];
@@ -219,11 +247,14 @@ function dotPath(p) {
   return "M" + join([Math.round(p[0] * PRECISION), Math.round(p[1] * PRECISION)]) + "h.1";
 }
 
+// Numbers are separated only where they'd run together: "1.5.2-3" is 1.5, .2, -3
 function join(integers) {
-  let text = "";
+  let text = "", last = "";
   for (const n of integers) {
     const s = String(n / PRECISION).replace(/^(-?)0\./, "$1.");
-    text += (text === "" || s[0] === "-") ? s : " " + s;
+    const isSeparate = text === "" || s[0] === "-" || (s[0] === "." && last.includes("."));
+    text += isSeparate ? s : " " + s;
+    last = s;
   }
   return text;
 }
