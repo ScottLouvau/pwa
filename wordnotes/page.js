@@ -75,7 +75,7 @@ export function svgToPage(text) {
   const writing = svg.localName === "svg"
     && svg.getAttribute("viewBox") === `0 0 ${PAGE_WIDTH} ${PAGE_HEIGHT}`
     && svg.querySelector("g[stroke-linecap=round]");
-  if (!writing) { throw new Error("it isn't a page exported from Wordnotes"); }
+  if (!writing) { throw new Error("it isn't a page exported from WordNotes"); }
 
   const paths = [...svg.querySelectorAll("g > path")].map((path) => path.getAttribute("d"));
   if (!paths.every((d) => /^M[-\d. ]+(c[-\d. ]+|h\.1)$/.test(d))) { throw new Error("some of its writing is damaged"); }

@@ -5,7 +5,7 @@ import { readdirSync, readFileSync, writeFileSync, existsSync, mkdirSync } from 
 import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
-import { readGames, settleDates } from "../reader/log.js";
+import { readGames, settleDates } from "./reader/log.js";
 import { loadPage, loadTranscript } from "./pages.js";
 
 if (isMainThread) { await main(); } else { await work(); }
@@ -42,7 +42,7 @@ async function main() {
 }
 
 function summarize(pages, results, transcript) {
-  const accepted = new Set(readFileSync(new URL("../reader/word-list.js", import.meta.url), "utf8")
+  const accepted = new Set(readFileSync(new URL("./reader/word-list.js", import.meta.url), "utf8")
     .match(/"[A-Z]+"/g).map((line) => line.slice(1, -1)).join("").match(/.{5}/g));
   const total = { expected: 0, agreed: 0, extra: 0, marked: 0 };
   const seen = new Set(), missing = [], extra = [], dates = [];

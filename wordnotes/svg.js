@@ -1,4 +1,4 @@
-// Boards copied as SVG, which are much smaller than PNGs and are stored as they are.
+// Boards as SVG, either pasted that way or made by board.js. They are much smaller than PNGs and are stored as they are.
 export const SVG_TYPE = "image/svg+xml";
 
 const PNG_TYPE = "image/png";

@@ -139,18 +139,6 @@ dialog input {
 
 #export-dialog b { font-size: 1rem; }
 
-#words {
-  max-height: 65vh;
-  margin: 0 0 1em;
-  overflow: auto;
-  font-family: ui-monospace, Menlo, monospace;
-  font-size: 0.9rem;
-  line-height: 1.4;
-  white-space: pre-wrap;
-  -webkit-user-select: text;
-  user-select: text;
-}
-
 #stats {
   position: fixed;
   left: 0.5em;

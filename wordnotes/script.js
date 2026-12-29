@@ -3,6 +3,7 @@ import {
 } from "./ink.js";
 import { pageToBinary, binaryToPage } from "./binary.js";
 import { pageToSvg, svgToPage, splitItems, joinItems, drawTemplate, OUTSIDE_COLOR } from "./page.js";
+import { convertBoard } from "./board.js";
 import { shrinkImage } from "./png.js";
 import { SVG_TYPE, readSvg, imageType, decodeImage } from "./svg.js";
 import { zip, unzip } from "./zip.js";
@@ -84,7 +85,6 @@ let version = "not cached";
 let measured = newMeasurements();
 let lastFrameAt = 0;
 let messageTimer = 0;
-let isReadingWords = false;
 
 startup();
 
@@ -1089,9 +1089,9 @@ function pasteFailed(error) {
   if (error.name !== "NotAllowedError") { showMessage(`Couldn't paste: ${error.message}`); }
 }
 
-// Use the SVG if there's a good one, or else the other image. Returns whether there was either.
+// Use the SVG if there's a good one, or else the other image, as an SVG if it's a Wordle board. Returns whether there was either.
 async function pasteImage(svg, blob, position) {
-  const image = (svg && readSvg(svg)) || (blob && await shrinkImage(blob));
+  const image = (svg && readSvg(svg)) || (blob && (await convertBoard(blob) ?? await shrinkImage(blob)));
   if (image) { placeImage(image, position); }
   return Boolean(image);
 }
@@ -1279,8 +1279,6 @@ function connectMenu() {
   // Shared directly from these taps, because Safari doesn't allow it any later
   element("export-compact").addEventListener("click", () => exportWorkbook(true));
   element("export-svg").addEventListener("click", () => exportWorkbook(false));
-  command("export-words", exportWords);
-  element("share-words").addEventListener("click", shareWords);
   command("reset", resetWorkbook);
   command("predict", () => { usePrediction = !usePrediction; saveSettings(); });
   command("diagnostics", () => { statsPanel.hidden = !statsPanel.hidden; saveSettings(); showStats(); });
@@ -1484,7 +1482,7 @@ async function importWorkbook(name, bytes) {
   // The pages may be inside a folder, if the export was unpacked and zipped again
   const found = [...files.keys()].map((path) => /^(?!__MACOSX)(.*\/)?page-(\d+)\.(svg|ink)$/.exec(path)).filter(Boolean);
   found.sort((a, b) => a[2] - b[2]);
-  if (!found.length) { throw new Error("there are no Wordnotes pages in it"); }
+  if (!found.length) { throw new Error("there are no WordNotes pages in it"); }
   if (found.some((match, i) => Number(match[2]) !== i + 1)) { throw new Error("some of its pages are missing"); }
 
   const images = new Map();
@@ -1538,7 +1536,7 @@ function toSvg(page, imageHref) {
 function exportPage() {
   const index = currentPage();
   const svg = toSvg(pages[index], (id) => toDataUrl(imageBytes.get(id)));
-  share(new File([svg], `wordnotes-page-${pageNumber(index)}.svg`, { type: "image/svg+xml" }));
+  share(new File([svg], `WordNotes-page-${pageNumber(index)}.svg`, { type: "image/svg+xml" }));
 }
 
 // A ZIP with a file for each page, in the binary format or as an SVG, and one for each board
@@ -1555,50 +1553,7 @@ function exportWorkbook(isCompact) {
     })),
   ];
   const now = new Date();
-  share(new File(zip(files, now), `wordnotes-${fileDate(now)}${isCompact ? "-compact" : ""}.zip`, { type: "application/zip" }));
-}
-
-// Read the date, guesses and candidate words on every page, and show them to check before sharing
-async function exportWords() {
-  if (isReadingWords) { return; }
-  isReadingWords = true;
-  try {
-    const { readGames, settleDates, formatGames } = await import("./reader/log.js");
-    const book = [...pages];
-    const games = [];
-    for (const [i, page] of book.entries()) {
-      showMessage(`Reading page ${i + 1} of ${book.length}`);
-      // Let the message appear, and never hold up the pen
-      do { await new Promise((resolve) => setTimeout(resolve, 20)); } while (isPenBusy());
-      const { lines, boards } = forReading(page);
-      games.push(readGames(lines, boards));
-    }
-    settleDates(games);
-    const texts = games.map((pageGames, i) => formatGames(pageGames, i + 1));
-    element("message").hidden = true;
-    element("words").textContent = texts.filter(Boolean).join("\n\n") || "No words found.";
-    element("words-dialog").showModal();
-  } catch (error) {
-    console.error(error);
-    alert(`Couldn't read the words: ${error.message}`);
-  } finally {
-    isReadingWords = false;
-  }
-}
-
-function forReading(page) {
-  const lines = [], boards = [];
-  for (const item of page.items) {
-    if (item.d) { lines.push(item.d); continue; }
-    const bytes = imageBytes.get(item.image);
-    boards.push({ y: item.y, after: lines.length, svg: imageType(bytes) === SVG_TYPE ? new TextDecoder().decode(bytes) : null });
-  }
-  return { lines, boards };
-}
-
-// Separate from reading, because Safari only allows sharing right after a tap
-function shareWords() {
-  share(new File([element("words").textContent + "\n"], `wordnotes-words-${fileDate(new Date())}.txt`, { type: "text/plain" }));
+  share(new File(zip(files, now), `WordNotes-${fileDate(now)}${isCompact ? "-compact" : ""}.zip`, { type: "application/zip" }));
 }
 
 const fileDate = (now) => [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, "0")).join("-");

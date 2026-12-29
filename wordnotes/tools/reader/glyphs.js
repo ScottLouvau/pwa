@@ -1,12 +1,12 @@
 // Compares handwriting to labeled samples of the same person's writing. There's no image and no model:
 // a character's lines become 32 evenly spaced points, and the closest sample's points win.
-import { pathToPoints, boundsOf } from "../ink.js";
+import { pathToPoints, boundsOf } from "../../ink.js";
 
 const POINTS = 32;
 const COUNT_PENALTY = 0.08;     // For a sample drawn with one more or one fewer line
 const CLOSED = 0.35;            // Ends this close (as a part of its size) make a loop, like an O
 
-// path: 'M...' as saved by Wordnotes. index: its place in the order drawn.
+// path: 'M...' as saved by WordNotes. index: its place in the order drawn.
 export function newStroke(path, index) {
   const points = pathToPoints(path);
   const lengths = [0];

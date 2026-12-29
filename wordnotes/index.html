@@ -4,9 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-title" content="Wordnotes">
+  <meta name="apple-mobile-web-app-title" content="WordNotes">
   <meta name="theme-color" content="#3a3a3c">
-  <title>Wordnotes</title>
+  <title>WordNotes</title>
 
   <link rel="stylesheet" href="./styles.css">
   <link rel="icon" type="image/svg+xml" href="./pwa/icon.svg">
@@ -49,7 +49,6 @@
     <button id="import">Import&hellip;</button>
     <button id="export-page">Export Page</button>
     <button id="export-workbook">Export Workbook&hellip;</button>
-    <button id="export-words">Export Words&hellip;</button>
     <hr>
     <button id="predict"></button>
     <button id="diagnostics"></button>
@@ -78,14 +77,6 @@
     <button id="export-compact"><b>Compact</b><br>Only WordNotes can import it.</button>
     <button id="export-svg"><b>SVG</b><br>Open in any browser.</button>
     <form method="dialog"><button>Cancel</button></form>
-  </dialog>
-
-  <dialog id="words-dialog">
-    <pre id="words"></pre>
-    <form method="dialog" class="pair">
-      <button>Close</button>
-      <button type="button" id="share-words">Share</button>
-    </form>
   </dialog>
 
   <input id="import-file" type="file" accept=".svg,.zip,image/svg+xml,application/zip" hidden>

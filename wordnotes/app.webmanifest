@@ -1,6 +1,6 @@
 {
-    "name": "Wordnotes",
-    "short_name": "Wordnotes",
+    "name": "WordNotes",
+    "short_name": "WordNotes",
     "start_url": "./",
     "scope": "./",
     "display": "standalone",

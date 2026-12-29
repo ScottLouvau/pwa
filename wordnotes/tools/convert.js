@@ -1,4 +1,4 @@
-// Converts a GoodNotes notebook to a folder like an unzipped Wordnotes workbook: page-001.svg ... and images/
+// Converts a GoodNotes notebook to a folder like an unzipped WordNotes workbook: page-001.svg ... and images/
 //   node tools/convert.js "Notebook.goodnotes" output-folder [first-page last-page]
 // Pages that are already there are skipped, so it can be stopped and run again.
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";

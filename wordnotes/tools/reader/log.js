@@ -14,13 +14,12 @@ const MAX_DATE_COST = 0.2;              // Average distance per line
 const SURE_DATE_MARGIN = 0.05;
 const MAX_DATE_CHOICES = 40;
 const MAX_GAP = 21;                      // Days between pages. Any more, and they don't say much about a page between them.
-const GREEN = /<path[^>]*fill="hsl\(115, 29%, 43%\)"[^>]*>/;
 
 const samples = SAMPLES.map(([label, , ...paths]) => ({ label, ...shapeOf(paths.map(newStroke)) }));
 const wordList = WORDS.match(/.{5}/g);
 
 // lines:  SVG paths in the order drawn
-// boards: [{ y, svg, after }], where svg is the board's own SVG text (null for a PNG) and after is how many lines came before it
+// boards: [{ y, after, guesses, answer }], where after is how many lines came before it, and the rest is from readBoardImage
 // Returns [{ date, isDateSure, dateChoices, number, guesses, answer, hasBoard, words }] for halves with a board or words
 export function readGames(lines, boards) {
   const strokes = lines.map(newStroke);
@@ -36,7 +35,7 @@ export function readGames(lines, boards) {
     // Words after the board were written once the game was over. If everything is after it, the order wasn't recorded.
     const hasOrder = board && found.some(({ firstLine }) => firstLine < board.after);
     games.push({
-      ...date, number, hasBoard: Boolean(board), ...readBoard(board?.svg),
+      ...date, number, hasBoard: Boolean(board), guesses: board?.guesses ?? [], answer: board?.answer ?? "",
       words: found.map((word) => ({ ...word, isLater: Boolean(hasOrder) && word.firstLine >= board.after })),
     });
   }
@@ -67,7 +66,7 @@ export function formatGames(games, pageNumber) {
       ...list("Found", words.filter((word) => !word.isLater)),
       ...list("After the game", words.filter((word) => word.isLater)),
     ];
-    if (hasBoard && !guesses.length) { text.unshift("(The board is a picture, so its guesses can't be read.)"); }
+    if (hasBoard && !guesses.length) { text.unshift("(This picture of the board can't be read.)"); }
     return [
       `=== ${day}, Game ${number}${answer ? `, ${answer}` : ""} ===`,
       ...guesses,
@@ -82,18 +81,6 @@ function formatWord({ word, isSure, next, mark, marked, alternates }) {
   const notes = [mark, marked && `mark on ${[...marked].join(", ")}`, isSure ? "" : `or ${next}?`].filter(Boolean);
   const others = alternates.filter((other) => !other.isMarked).map((other) => other.word);
   return [`${word}${notes.length ? ` [${notes.join(", ")}]` : ""}`, ...others].join(", ");
-}
-
-// Boards copied from the Wordle app as SVG have their guesses as text
-function readBoard(svg) {
-  const guesses = [...(svg ?? "").matchAll(/<text\b[^>]*>([A-Z]{5})<\/text>/g)].map(([, guess]) => guess);
-  if (!guesses.length) { return { guesses, answer: "" }; }
-
-  // The answer is the last guess, if its tiles are all green
-  const tiles = [...svg.matchAll(/M\d+ (\d+)h/g)].map(([, top]) => Number(top)).filter((top) => top > 0);
-  const green = (GREEN.exec(svg)?.[0] ?? "").matchAll(/M\d+ (\d+)h/g);
-  const isSolved = [...green].filter(([, top]) => Number(top) === Math.max(...tiles)).length === 5;
-  return { guesses, answer: isSolved ? guesses[guesses.length - 1] : "?" };
 }
 
 // Compare the writing to every possible date, which is much more reliable than reading each digit alone

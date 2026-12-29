@@ -1,10 +1,10 @@
-// Adds letters to reader/samples.js from words that the reader and a transcript agree on, choosing the ones
+// Adds letters to tools/reader/samples.js from words that the reader and a transcript agree on, choosing the ones
 // least like the samples it already has. Run compare.js first.
 //   node tools/learn.js letters-to-add notebook-folder transcript.txt results-folder [notebook transcript results ...]
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { newStroke, shapeOf, matchGlyph } from "../reader/glyphs.js";
-import { SAMPLES } from "../reader/samples.js";
+import { newStroke, shapeOf, matchGlyph } from "./reader/glyphs.js";
+import { SAMPLES } from "./reader/samples.js";
 import { loadPage, loadTranscript } from "./pages.js";
 
 const MAX_DISTANCE = 0.3;       // Farther than this from its own letter's samples is probably a mistake
@@ -49,6 +49,6 @@ for (const [label, letters] of [...found].sort()) {
   console.log(`${label}: added ${count} of ${letters.length}`);
 }
 
-const path = new URL("../reader/samples.js", import.meta.url);
+const path = new URL("./reader/samples.js", import.meta.url);
 const text = readFileSync(path, "utf8").trimEnd();
 writeFileSync(path, `${text.slice(0, text.lastIndexOf("];"))}${added.map((sample) => `  ${JSON.stringify(sample)},\n`).join("")}];\n`);
