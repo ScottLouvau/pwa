@@ -3,5 +3,6 @@ bin-wordle-wasm/web/pkg/
 target/
 diy/data/
 diy/pkg/
+other/transcribe/PDFs
 
 Cargo.lock
