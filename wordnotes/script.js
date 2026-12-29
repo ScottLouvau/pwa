@@ -1,49 +1,88 @@
-import { strokeToPath, countSegments, pageToSvg, PAGE_WIDTH, PAGE_HEIGHT, LINE_WIDTH } from "./ink.js";
+import { strokeToPath, countSegments, pathToPoints, distanceToPoints, pageToSvg, PAGE_WIDTH, PAGE_HEIGHT, LINE_WIDTH } from "./ink.js";
+import { shrinkImage } from "./png.js";
+import { zip } from "./zip.js";
+import * as store from "./store.js";
 
-const STORAGE_KEY = "wordnotes-pen-test";
+// Page layout, in template units (one grid cell is 36)
+const MARGIN = 36;                      // Grey space around and between pages
+const PAGE_STEP = PAGE_HEIGHT + MARGIN;
+const BOARD = { x: 504, width: 180, tops: [36, 612], maxHeight: 540 };
+const SNAP = 10;                        // Moved boards this close to their usual spot snap into it
+
+// Touch behavior, in screen pixels and milliseconds
 const MAX_ZOOM = 8;
-const PAN_THRESHOLD = 8;        // Pixels a finger must move before it pans
-const PALM_DELAY = 400;         // Ignore new touches for this long after the pen lifts (ms)
+const PAN_THRESHOLD = 8;                // A finger must move this far before it pans
+const HOLD_TIME = 500;                  // Press and hold for the Paste menu
+const PALM_DELAY = 400;                 // Ignore new touches for this long after the pen lifts
+const HOLD_AFTER_PEN = 1500;            // And don't treat a resting hand as press and hold
+const GLIDE_TIME = 500;                 // Larger glides farther. This matches normal iPad scrolling.
+const MAX_SPEED = 10;
+const PULL_TO_ADD = 140;                // Drag this far past the end to add a page
+const ERASER_RADIUS = 8;
+const HANDLE_RADIUS = 9;
 
-const stage = document.getElementById("stage");
-const pageCanvas = document.getElementById("page");
-const liveCanvas = document.getElementById("live");
+const MAX_BITMAP_PIXELS = 8e6;          // Per page. Zoomed in past this, pages are redrawn from their paths.
+
+const element = (id) => document.getElementById(id);
+const stage = element("stage");
+const pageCanvas = element("page");
+const liveCanvas = element("live");
 const pageContext = pageCanvas.getContext("2d", { alpha: false });
 const liveContext = liveCanvas.getContext("2d", { desynchronized: true });
-const statsPanel = document.getElementById("stats");
-const undoButton = document.getElementById("undo");
-const redoButton = document.getElementById("redo");
-const predictButton = document.getElementById("predict");
+const menu = element("menu");
+const holdMenu = element("hold-menu");
+const statsPanel = element("stats");
 
 const background = new Image();
-let backgroundHref = "./template.png";
+let templateBytes = null;
 
-// Completed lines, in the order drawn: { d, path, segments }
-let lines = [];
-let undone = [];
+// Each page is { items, undone, bitmap, inUse }. Items are in the order added:
+//   line:  { d, path, points }, where path and points are made from d when needed
+//   image: { image, x, y, width, height }
+// 'undone' holds { item, index } so that redo puts things back exactly where they were.
+let pages = [];
+const imageBytes = new Map();           // image id -> PNG bytes
+const imageBitmaps = new Map();         // image id -> decoded image, or null while decoding
+let lastPage = null;                    // The page most recently written on
 
-let view = { x: 0, y: 0, scale: 1 };    // Page position within the stage, in CSS pixels
-let fitScale = 1;
+let view = { x: 0, y: 0, scale: 0 };    // Screen position of the first page's corner
+let pull = 0;                           // How far the finger has dragged past the end
 let bounds = { left: 0, top: 0, width: 0, height: 0 };
 let pixelRatio = 1;
 
-let stroke = null;                      // { pointerId, points, predicted, drawn, newestAt, startedAt }
-const touches = new Map();              // pointerId -> { x, y }
+let stroke = null;                      // { pointerId, page, points, predicted, drawn, newestAt, startedAt }
+let eraser = null;                      // { pointerId, at, changed }
+let ignoredPen = null;                  // A pen that landed outside the pages
+let erasing = false;
+let usePrediction = true;
+let penLiftedAt = -Infinity;
 let drewThisFrame = false;
 let drawPending = false;
 let frameRequest = 0;
-let panning = false;
-let penLiftedAt = -Infinity;
+
+const touches = new Map();              // pointerId -> { x, y }
+let gesture = null;                     // What the current touches are doing
+let motion = null;                      // Running animation: (now, elapsed) => keep going?
+let motionAt = 0;
+let glide = { x: 0, y: 0 };             // Current glide speed, in pixels per millisecond
+let selected = null;                    // { page, item } for the image being adjusted
 let redrawQueued = false;
-let usePrediction = true;
+let holdPoint = null;
+
 let version = "not cached";
+let isPersisted = false;
 let measured = newMeasurements();
 let lastFrameAt = 0;
+let messageTimer = 0;
 
 startup();
 
 async function startup() {
-  load();
+  loadSettings();
+  background.onload = () => { forgetBitmaps(); queueRedraw(); };
+  background.src = "./template.png";
+
+  await loadNotebook();
   resize();
   new ResizeObserver(resize).observe(stage);
 
@@ -55,76 +94,361 @@ async function startup() {
   for (const type of ["touchstart", "touchmove"]) {
     stage.addEventListener(type, (event) => event.preventDefault(), { passive: false });
   }
-
-  undoButton.addEventListener("click", undo);
-  redoButton.addEventListener("click", redo);
-  predictButton.addEventListener("click", togglePrediction);
-  document.getElementById("clear").addEventListener("click", clearPage);
-  document.getElementById("export").addEventListener("click", exportPage);
-  document.getElementById("toggle-stats").addEventListener("click", () => {
-    statsPanel.hidden = !statsPanel.hidden;
-    showStats();
+  document.addEventListener("visibilitychange", () => { if (document.hidden) { saveView(); } });
+  document.addEventListener("paste", (event) => {
+    const file = [...event.clipboardData.files].find((f) => f.type.startsWith("image/"));
+    if (file) { placeImage(file); }
   });
-
-  background.onload = queueRedraw;
-  background.src = "./template.png";
-  showStats();
+  connectMenu();
 
   registerServiceWorker();
-  // Loaded up front, because sharing must start directly from the tap
-  backgroundHref = await toDataUrl("./template.png");
+  isPersisted = await navigator.storage?.persist?.().catch(() => false) ?? false;
+  templateBytes = new Uint8Array(await (await fetch("./template.png")).arrayBuffer());
+  showStats();
 }
 
-// ---- Drawing ----
+// ---- Saving and loading ----
+
+async function loadNotebook() {
+  try {
+    await store.open();
+    const saved = await store.load();
+    pages = saved.pages.map((items) => newPage(items.map((item) => item.d ? newLine(item.d) : item)));
+    for (const [id, bytes] of saved.images) { imageBytes.set(id, bytes); }
+
+    // Remove images that were undone or deleted before the app last closed
+    const used = new Set(pages.flatMap((page) => page.items.map((item) => item.image)));
+    const unused = [...imageBytes.keys()].filter((id) => !used.has(id));
+    unused.forEach((id) => imageBytes.delete(id));
+    if (unused.length) { await store.deleteImages(unused); }
+
+    if (!pages.length) {
+      pages = [newPage(takePenTestLines())];
+      await store.savePage(0, forStorage(pages[0]));
+      localStorage.removeItem("wordnotes-pen-test");
+    }
+  } catch (error) {
+    if (!pages.length) { pages = [newPage()]; }
+    saveFailed(error);
+  }
+}
+
+// The first version of the app kept its one page here
+function takePenTestLines() {
+  try {
+    return JSON.parse(localStorage.getItem("wordnotes-pen-test") ?? "[]").map(newLine);
+  } catch {
+    return [];
+  }
+}
+
+function newPage(items = []) {
+  return { items, undone: [], bitmap: null, inUse: false };
+}
+
+function newLine(d) {
+  return { d, path: null, points: null };
+}
+
+function linePath(line) {
+  return line.path ??= new Path2D(line.d);
+}
+
+function forStorage(page) {
+  return page.items.map((item) => item.d ? { d: item.d } : { ...item });
+}
+
+function savePage(page) {
+  store.savePage(pages.indexOf(page), forStorage(page)).catch(saveFailed);
+}
+
+function saveFailed(error) {
+  console.error(error);
+  alert(`Your notes are NOT being saved: ${error?.message ?? error}\n\nExport the workbook now to keep recent changes.`);
+}
+
+function loadSettings() {
+  try {
+    const settings = JSON.parse(localStorage.getItem("wordnotes-settings") ?? "{}");
+    statsPanel.hidden = !settings.diagnostics;
+    usePrediction = settings.prediction ?? true;
+  } catch { /* Use the defaults */ }
+}
+
+function saveSettings() {
+  try {
+    localStorage.setItem("wordnotes-settings", JSON.stringify({ diagnostics: !statsPanel.hidden, prediction: usePrediction }));
+  } catch { /* Not important enough to interrupt */ }
+}
+
+// Remember which part of the notebook is at the top left, in page units, so it survives a change of window size
+function saveView() {
+  if (!view.scale) { return; }
+  const place = { x: -view.x / view.scale, y: -view.y / view.scale, zoom: view.scale / fitScale() };
+  try { localStorage.setItem("wordnotes-view", JSON.stringify(place)); } catch { /* As above */ }
+}
+
+function loadView() {
+  try { return JSON.parse(localStorage.getItem("wordnotes-view")); } catch { return null; }
+}
+
+// ---- Layout ----
+
+function fitScale() {
+  return Math.min(bounds.width / (PAGE_WIDTH + MARGIN * 2), bounds.height / (PAGE_HEIGHT + MARGIN * 2));
+}
 
 function resize() {
+  const place = view.scale ? { x: -view.x / view.scale, y: -view.y / view.scale, zoom: view.scale / fitScale() } : loadView();
   bounds = stage.getBoundingClientRect();
+  if (!bounds.width || !bounds.height) { return; }
   pixelRatio = window.devicePixelRatio || 1;
   for (const canvas of [pageCanvas, liveCanvas]) {
     canvas.width = Math.round(bounds.width * pixelRatio);
     canvas.height = Math.round(bounds.height * pixelRatio);
   }
 
-  fitScale = Math.min(bounds.width / PAGE_WIDTH, bounds.height / PAGE_HEIGHT);
-  view.scale = fitScale;
+  view.scale = fitScale() * Math.min(MAX_ZOOM, Math.max(1, place?.zoom || 1));
+  view.x = -(place?.x ?? 0) * view.scale;
+  view.y = place ? -place.y * view.scale : viewYForPage(pages.length - 1);
   clampView();
   redraw();
   if (stroke) { stroke.drawn = null; drawLive(); }
 }
 
-function usePageCoordinates(context) {
-  const scale = view.scale * pixelRatio;
-  context.setTransform(scale, 0, 0, scale, view.x * pixelRatio, view.y * pixelRatio);
+function clampView() {
+  const clamp = (offset, available, size) => {
+    const margin = MARGIN * view.scale;
+    size *= view.scale;
+    if (size + margin * 2 <= available) { return (available - size) / 2; }
+    return Math.min(margin, Math.max(available - size - margin, offset));
+  };
+  view.x = clamp(view.x, bounds.width, PAGE_WIDTH);
+  view.y = clamp(view.y, bounds.height, pages.length * PAGE_STEP - MARGIN);
+}
+
+function viewYForPage(index) {
+  return (MARGIN - index * PAGE_STEP) * view.scale;
+}
+
+// Where a page's corner is on screen, on a whole device pixel so bitmaps stay sharp
+function pageOrigin(index) {
+  const snap = (n) => Math.round(n * pixelRatio) / pixelRatio;
+  return { x: snap(view.x), y: snap(view.y - pull / 2 + index * PAGE_STEP * view.scale) };
+}
+
+function toPage(event, index) {
+  const origin = pageOrigin(index);
+  return [(event.clientX - bounds.left - origin.x) / view.scale, (event.clientY - bounds.top - origin.y) / view.scale];
+}
+
+// The page index under a screen position, or -1
+function pageAt(event) {
+  const index = Math.floor((event.clientY - bounds.top - view.y + pull / 2) / (PAGE_STEP * view.scale));
+  if (index < 0 || index >= pages.length) { return -1; }
+  const [x, y] = toPage(event, index);
+  return x >= 0 && x <= PAGE_WIDTH && y >= 0 && y <= PAGE_HEIGHT ? index : -1;
+}
+
+function visibleHeight(index) {
+  const top = pageOrigin(index).y;
+  return Math.max(0, Math.min(bounds.height, top + PAGE_HEIGHT * view.scale) - Math.max(0, top));
+}
+
+function visiblePages() {
+  const first = Math.max(0, Math.floor(-view.y / (PAGE_STEP * view.scale)));
+  const indexes = [];
+  for (let i = first; i < pages.length && pageOrigin(i).y < bounds.height; i++) {
+    if (visibleHeight(i) > 0) { indexes.push(i); }
+  }
+  return indexes;
+}
+
+// The page that Undo, Redo and Export Page apply to: the one last written on if it's in sight, else the most visible
+function currentPage() {
+  const visible = visiblePages();
+  const last = pages.indexOf(lastPage);
+  if (visible.includes(last)) { return last; }
+  return visible.reduce((best, i) => visibleHeight(i) > visibleHeight(best) ? i : best, visible[0] ?? pages.length - 1);
+}
+
+// ---- Drawing ----
+
+const isMoving = () => motion !== null || pull > 0 || (gesture?.mode === "pan");
+
+function queueRedraw() {
+  if (redrawQueued) { return; }
+  redrawQueued = true;
+  requestAnimationFrame(() => { if (redrawQueued) { redraw(); } });
+}
+
+function redraw() {
+  redrawQueued = false;
+  pageContext.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  pageContext.fillStyle = "#3a3a3c";
+  pageContext.fillRect(0, 0, bounds.width, bounds.height);
+
+  const visible = visiblePages();
+  for (const index of visible) { drawPage(index); }
+
+  freeMemory(visible[0] - 1, visible[visible.length - 1] + 1);
+
+  if (pull > 0) { drawPullHint(); }
+}
+
+// Keep only what's needed to draw the pages in view and one either side.
+// Otherwise, scrolling through a long notebook would gradually fill the iPad's memory.
+function freeMemory(first, last) {
+  const nearby = new Set();
+  pages.forEach((page, i) => {
+    if (i >= first && i <= last) {
+      for (const item of page.items) {
+        if (item.image) {
+          nearby.add(item.image);
+          decodedImage(item.image);    // Decode early, so boards are ready when their page appears
+        }
+      }
+    } else if (page.inUse) {
+      forgetBitmap(page);
+      for (const item of page.items) {
+        if (item.d) { item.path = item.points = null; }
+      }
+      page.inUse = false;
+    }
+  });
+
+  for (const [id, bitmap] of imageBitmaps) {
+    if (bitmap && !nearby.has(id)) {
+      bitmap.close();
+      imageBitmaps.delete(id);
+    }
+  }
+  measured.peakMemory = Math.max(measured.peakMemory, drawingMemory());
+}
+
+// Safari doesn't report memory use, so add up the large things: 4 bytes for each pixel we hold
+function drawingMemory() {
+  const images = [pageCanvas, liveCanvas];
+  for (const page of pages) { if (page.bitmap) { images.push(page.bitmap.canvas); } }
+  for (const bitmap of imageBitmaps.values()) { if (bitmap) { images.push(bitmap); } }
+  return images.reduce((sum, { width, height }) => sum + width * height * 4, 0);
+}
+
+function notebookSize() {
+  let size = 0;
+  for (const page of pages) {
+    for (const item of page.items) { size += item.d?.length ?? 0; }
+  }
+  for (const bytes of imageBytes.values()) { size += bytes.length; }
+  return size;
+}
+
+function drawPage(index) {
+  const page = pages[index];
+  page.inUse = true;
+  const origin = pageOrigin(index);
+  const wanted = view.scale * pixelRatio;
+  const scale = Math.min(wanted, Math.sqrt(MAX_BITMAP_PIXELS / (PAGE_WIDTH * PAGE_HEIGHT)));
+
+  // Moving pages are copied from a bitmap, which costs the same however much is written on them
+  if (selected?.page !== page && (isMoving() || scale === wanted)) {
+    if (!page.bitmap || (!isMoving() && page.bitmap.scale !== scale)) { renderBitmap(page, scale); }
+    pageContext.setTransform(1, 0, 0, 1, 0, 0);
+    const exact = page.bitmap.scale === wanted;
+    const width = exact ? page.bitmap.canvas.width : PAGE_WIDTH * wanted;
+    const height = exact ? page.bitmap.canvas.height : PAGE_HEIGHT * wanted;
+    pageContext.drawImage(page.bitmap.canvas, Math.round(origin.x * pixelRatio), Math.round(origin.y * pixelRatio), width, height);
+    return;
+  }
+
+  pageContext.save();
+  usePageCoordinates(pageContext, index);
+  drawContents(pageContext, page);
+  pageContext.restore();
+  if (selected?.page === page) { drawSelection(index); }
+}
+
+function renderBitmap(page, scale) {
+  const canvas = page.bitmap?.canvas ?? document.createElement("canvas");
+  canvas.width = Math.round(PAGE_WIDTH * scale);
+  canvas.height = Math.round(PAGE_HEIGHT * scale);
+  const context = canvas.getContext("2d", { alpha: false });
+  context.setTransform(scale, 0, 0, scale, 0, 0);
+  setPen(context);
+  drawContents(context, page);
+  page.bitmap = { canvas, context, scale };
+}
+
+function forgetBitmap(page) {
+  if (page.bitmap) { page.bitmap.canvas.width = 0; }    // Safari frees canvas memory sooner this way
+  page.bitmap = null;
+}
+
+function forgetBitmaps() {
+  pages.forEach(forgetBitmap);
+}
+
+function setPen(context) {
   context.lineWidth = LINE_WIDTH;
   context.lineCap = "round";
   context.lineJoin = "round";
   context.strokeStyle = "#000";
 }
 
-function queueRedraw() {
-  if (redrawQueued) { return; }
-  redrawQueued = true;
-  requestAnimationFrame(redraw);
+// Set up a context to draw in page units, clipped to the page. Call between save() and restore().
+function usePageCoordinates(context, index) {
+  const origin = pageOrigin(index);
+  const scale = view.scale * pixelRatio;
+  context.setTransform(scale, 0, 0, scale, origin.x * pixelRatio, origin.y * pixelRatio);
+  context.beginPath();
+  context.rect(0, 0, PAGE_WIDTH, PAGE_HEIGHT);
+  context.clip();
+  setPen(context);
 }
 
-function redraw() {
-  redrawQueued = false;
-  pageContext.setTransform(1, 0, 0, 1, 0, 0);
-  pageContext.fillStyle = "#3a3a3c";
-  pageContext.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
+function drawContents(context, page) {
+  context.fillStyle = "#fff";
+  context.fillRect(0, 0, PAGE_WIDTH, PAGE_HEIGHT);
+  if (background.complete && background.naturalWidth) { context.drawImage(background, 0, 0, PAGE_WIDTH, PAGE_HEIGHT); }
 
-  usePageCoordinates(pageContext);
-  pageContext.fillStyle = "#fff";
-  pageContext.fillRect(0, 0, PAGE_WIDTH, PAGE_HEIGHT);
-  if (background.complete && background.naturalWidth) {
-    pageContext.drawImage(background, 0, 0, PAGE_WIDTH, PAGE_HEIGHT);
+  // Images go under all of the writing
+  context.imageSmoothingQuality = "high";
+  for (const item of page.items) {
+    const bitmap = item.image && decodedImage(item.image);
+    if (bitmap) { context.drawImage(bitmap, item.x, item.y, item.width, item.height); }
   }
-  for (const line of lines) { pageContext.stroke(line.path); }
+  for (const item of page.items) {
+    if (item.d) { context.stroke(linePath(item)); }
+  }
+}
+
+function decodedImage(id) {
+  if (!imageBitmaps.has(id)) {
+    imageBitmaps.set(id, null);
+    createImageBitmap(new Blob([imageBytes.get(id)], { type: "image/png" })).then((bitmap) => {
+      imageBitmaps.set(id, bitmap);
+      pages.filter((page) => page.items.some((item) => item.image === id)).forEach(forgetBitmap);
+      queueRedraw();
+    }, (error) => console.error("Could not show an image:", error));
+  }
+  return imageBitmaps.get(id);
+}
+
+function drawPullHint() {
+  const ready = pull >= PULL_TO_ADD;
+  const bottom = pageOrigin(pages.length - 1).y + PAGE_HEIGHT * view.scale;
+  pageContext.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  pageContext.fillStyle = ready ? "#fff" : "#aaa";
+  pageContext.font = "16px Arial, sans-serif";
+  pageContext.textAlign = "center";
+  pageContext.textBaseline = "middle";
+  pageContext.fillText(ready ? `Release to add page ${pages.length + 1}` : "Pull up to add a page", bounds.width / 2, Math.min(bottom + 28, bounds.height - 14));
 }
 
 // Redraw only the current line, clearing only the area it covered last time.
 function drawLive() {
-  usePageCoordinates(liveContext);
+  liveContext.save();
+  usePageCoordinates(liveContext, pages.indexOf(stroke.page));
   clearLive();
 
   const points = stroke.points.concat(stroke.predicted);
@@ -137,6 +461,7 @@ function drawLive() {
   const end = points[points.length - 1];
   liveContext.lineTo(end[0] + (points.length === 1 ? 0.1 : 0), end[1]);
   liveContext.stroke();
+  liveContext.restore();
 
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
   for (const [x, y] of points) {
@@ -147,54 +472,95 @@ function drawLive() {
 }
 
 function clearLive() {
-  if (stroke.drawn) {
-    const [x, y, width, height] = stroke.drawn;
-    const pad = LINE_WIDTH + 2 / view.scale;
-    liveContext.clearRect(x - pad, y - pad, width + pad * 2, height + pad * 2);
-  }
+  if (!stroke.drawn) { return; }
+  const [x, y, width, height] = stroke.drawn;
+  const pad = LINE_WIDTH + 2 / view.scale;
+  liveContext.clearRect(x - pad, y - pad, width + pad * 2, height + pad * 2);
 }
 
 // ---- Pointer input ----
 
 const isPen = (event) => event.pointerType !== "touch";   // A mouse draws too, for desktop testing
 
-function toPage(event) {
-  return [
-    (event.clientX - bounds.left - view.x) / view.scale,
-    (event.clientY - bounds.top - view.y) / view.scale,
-  ];
-}
-
 function onPointerDown(event) {
+  closeMenus();
   if (isPen(event)) {
-    if (event.button === 0 && !stroke) { beginStroke(event); }
-  } else if (!stroke && performance.now() - penLiftedAt > PALM_DELAY) {
-    capture(event);
-    touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
-    panning = touches.size > 1;
+    if (event.button === 0 && !stroke && !eraser) { penDown(event); }
+  } else if (!stroke && !eraser && performance.now() - penLiftedAt > PALM_DELAY) {
+    touchDown(event);
   }
 }
 
 function onPointerMove(event) {
   if (!isPen(event)) {
-    if (touches.has(event.pointerId)) { moveTouch(event); }
+    if (touches.has(event.pointerId)) { touchMove(event); }
+  } else if (stroke?.pointerId === event.pointerId) {
+    penMove(event);
+  } else if (eraser?.pointerId === event.pointerId) {
+    eraseTo(event);
+  } else if (!stroke && !eraser && ignoredPen !== event.pointerId && event.pointerType === "pen" && (event.buttons & 1)) {
+    // The pen is touching but Safari never sent its pointerdown: start here instead of losing the line
+    measured.recovered++;
+    penDown(event);
+  }
+}
+
+function onPointerUp(event) {
+  if (stroke?.pointerId === event.pointerId) {
+    if (event.type === "pointerup") { stroke.points.push(toPage(event, pages.indexOf(stroke.page))); }
+    endStroke();
+  } else if (eraser?.pointerId === event.pointerId) {
+    endErase();
+  } else if (ignoredPen === event.pointerId) {
+    ignoredPen = null;
+  } else if (touches.has(event.pointerId)) {
+    touchUp(event);
+  }
+}
+
+function capture(event) {
+  try { stage.setPointerCapture(event.pointerId); } catch { /* The pointer already lifted */ }
+}
+
+// ---- Pen ----
+
+function penDown(event) {
+  capture(event);
+  // Anything touching when the pen lands is a resting hand
+  endTouches();
+  stopMotion();
+  pull = 0;
+  select(null);
+  if (redrawQueued) { redraw(); }
+
+  if (erasing) {
+    eraser = { pointerId: event.pointerId, at: null, changed: new Set() };
+    eraseTo(event);
     return;
   }
 
-  if (!stroke) {
-    // The pen is touching but Safari never sent its pointerdown: start the line here instead of losing it
-    if (event.pointerType === "pen" && (event.buttons & 1)) {
-      measured.recovered++;
-      beginStroke(event);
-    }
+  const index = pageAt(event);
+  if (index < 0) {
+    ignoredPen = event.pointerId;
     return;
   }
-  if (event.pointerId !== stroke.pointerId) { return; }
+  stroke = {
+    pointerId: event.pointerId, page: pages[index], points: [toPage(event, index)], predicted: [],
+    drawn: null, newestAt: event.timeStamp, startedAt: performance.now(),
+  };
+  drawLive();
+  drewThisFrame = false;
+  drawPending = false;
+  cancelAnimationFrame(frameRequest);
+  frameRequest = requestAnimationFrame(onFrame);
+}
 
+function penMove(event) {
+  const index = pages.indexOf(stroke.page);
   const coalesced = event.getCoalescedEvents?.() ?? [];
   const samples = coalesced.length ? coalesced : [event];
-  for (const sample of samples) { stroke.points.push(toPage(sample)); }
-  stroke.predicted = usePrediction ? (event.getPredictedEvents?.() ?? []).map(toPage) : [];
+  for (const sample of samples) { stroke.points.push(toPage(sample, index)); }
+  stroke.predicted = usePrediction ? (event.getPredictedEvents?.() ?? []).map((e) => toPage(e, index)) : [];
   stroke.newestAt = samples[samples.length - 1].timeStamp;
 
   // Draw right away, but only once per frame: a low-latency canvas queues every extra draw in memory
@@ -215,124 +581,661 @@ function drawMove() {
   record(measured.delays, performance.now() - stroke.newestAt);
 }
 
-function onPointerUp(event) {
-  if (stroke && event.pointerId === stroke.pointerId) {
-    if (event.type === "pointerup") { stroke.points.push(toPage(event)); }
-    endStroke();
-  } else if (touches.delete(event.pointerId) && touches.size === 0) {
-    panning = false;
-  }
-}
-
-function capture(event) {
-  try { stage.setPointerCapture(event.pointerId); } catch { /* The pointer already lifted */ }
-}
-
-function beginStroke(event) {
-  capture(event);
-  touches.clear();    // Anything touching when the pen lands is a resting hand
-  panning = false;
-  stroke = { pointerId: event.pointerId, points: [toPage(event)], predicted: [], drawn: null, newestAt: event.timeStamp, startedAt: performance.now() };
-  drawLive();
+// Runs every frame while the pen is down
+function onFrame(now) {
+  if (!stroke) { return; }
+  if (lastFrameAt) { record(measured.frames, now - lastFrameAt); }
+  lastFrameAt = now;
   drewThisFrame = false;
-  drawPending = false;
-  cancelAnimationFrame(frameRequest);
+  if (drawPending) { drawMove(); }
   frameRequest = requestAnimationFrame(onFrame);
 }
 
 function endStroke() {
   const startedAt = performance.now();
-  const line = toLine(strokeToPath(stroke.points));
+  const { page } = stroke;
+  const index = pages.indexOf(page);
+  const line = newLine(strokeToPath(stroke.points));
   record(measured.fits, performance.now() - startedAt);
   measured.penTime += startedAt - stroke.startedAt;
 
-  lines.push(line);
-  undone = [];
-  usePageCoordinates(pageContext);
-  pageContext.stroke(line.path);
+  page.items.push(line);
+  page.undone = [];
+  page.bitmap?.context.stroke(linePath(line));
+
+  pageContext.save();
+  usePageCoordinates(pageContext, index);
+  pageContext.stroke(linePath(line));
+  pageContext.restore();
+
+  liveContext.save();
+  usePageCoordinates(liveContext, index);
   clearLive();
+  liveContext.restore();
 
   stroke = null;
   lastFrameAt = 0;
   penLiftedAt = performance.now();
-  changed();
+  lastPage = page;
+  savePage(page);
+  showStats();
 }
 
-// One finger pans, two fingers pan and zoom.
-function moveTouch(event) {
+// ---- Eraser ----
+
+function eraseTo(event) {
+  const coalesced = event.getCoalescedEvents?.() ?? [];
+  for (const sample of coalesced.length ? coalesced : [event]) {
+    // Fill in between samples, so a fast swipe doesn't skip over lines
+    const to = { clientX: sample.clientX, clientY: sample.clientY };
+    const from = eraser.at ?? to;
+    const steps = Math.max(1, Math.ceil(Math.hypot(to.clientX - from.clientX, to.clientY - from.clientY) / ERASER_RADIUS));
+    for (let i = 1; i <= steps; i++) {
+      eraseAt({
+        clientX: from.clientX + (to.clientX - from.clientX) * i / steps,
+        clientY: from.clientY + (to.clientY - from.clientY) * i / steps,
+      });
+    }
+    eraser.at = to;
+  }
+  drawEraser();
+}
+
+function eraseAt(position) {
+  const index = pageAt(position);
+  if (index < 0) { return; }
+  const page = pages[index];
+  const point = toPage(position, index);
+  const reach = ERASER_RADIUS / view.scale + LINE_WIDTH / 2;
+
+  for (let i = page.items.length - 1; i >= 0; i--) {
+    const item = page.items[i];
+    if (!item.d) { continue; }    // Images are only removed with their own button
+    item.points ??= pathToPoints(item.d);
+    if (distanceToPoints(point, item.points) <= reach) {
+      removeItem(page, i);
+      eraser.changed.add(page);
+      queueRedraw();
+    }
+  }
+}
+
+function drawEraser() {
+  clearEraser();
+  const x = eraser.at.clientX - bounds.left, y = eraser.at.clientY - bounds.top;
+  liveContext.beginPath();
+  liveContext.arc(x, y, ERASER_RADIUS, 0, Math.PI * 2);
+  liveContext.fillStyle = "rgba(255, 255, 255, 0.6)";
+  liveContext.fill();
+  liveContext.lineWidth = 1.5;
+  liveContext.strokeStyle = "#b3261e";
+  liveContext.stroke();
+  eraser.drawn = [x, y];
+}
+
+function clearEraser() {
+  liveContext.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  if (!eraser.drawn) { return; }
+  const [x, y] = eraser.drawn, size = ERASER_RADIUS + 3;
+  liveContext.clearRect(x - size, y - size, size * 2, size * 2);
+}
+
+function endErase() {
+  clearEraser();
+  for (const page of eraser.changed) {
+    savePage(page);
+    lastPage = page;
+  }
+  eraser = null;
+  penLiftedAt = performance.now();
+  showStats();
+}
+
+// ---- Touch: pan, zoom, press and hold, adjust images ----
+
+function touchDown(event) {
+  capture(event);
+  const at = { x: event.clientX, y: event.clientY };
+  touches.set(event.pointerId, at);
+
+  if (touches.size === 1) {
+    const wasGliding = motion !== null;
+    const carried = { ...glide };
+    stopMotion();
+    gesture = { mode: null, start: at, startedAt: event.timeStamp, trail: [], carried, wasGliding, holdTimer: 0 };
+    if (!wasGliding && performance.now() - penLiftedAt > HOLD_AFTER_PEN) {
+      gesture.holdTimer = setTimeout(() => showHoldMenu(at), HOLD_TIME);
+    }
+  } else if (gesture) {
+    clearTimeout(gesture.holdTimer);
+    finishImage();
+    gesture.mode = "pan";
+    gesture.trail = [];
+  }
+}
+
+function touchMove(event) {
   const last = touches.get(event.pointerId);
   const now = { x: event.clientX, y: event.clientY };
-  if (!panning && Math.hypot(now.x - last.x, now.y - last.y) < PAN_THRESHOLD) { return; }
-  if (!panning) {
-    // Start from here, so the page doesn't jump by the threshold
-    panning = true;
+  if (!gesture || gesture.mode === "held") { return; }
+
+  if (gesture.mode === null) {
+    if (Math.hypot(now.x - last.x, now.y - last.y) < PAN_THRESHOLD) { return; }
+    // Start moving from here, so the page doesn't jump by the threshold
+    clearTimeout(gesture.holdTimer);
+    gesture.mode = imageActionAt(gesture.start) ?? "pan";
     touches.set(event.pointerId, now);
     return;
   }
 
+  const dx = now.x - last.x, dy = now.y - last.y;
   const other = [...touches].find(([id]) => id !== event.pointerId)?.[1];
-  if (other) {
-    const oldGap = Math.hypot(last.x - other.x, last.y - other.y) || 1;
-    const newGap = Math.hypot(now.x - other.x, now.y - other.y) || 1;
-    const scale = Math.min(fitScale * MAX_ZOOM, Math.max(fitScale, view.scale * newGap / oldGap));
-    // Keep the page point that was midway between the fingers midway between them
-    const oldX = (last.x + other.x) / 2 - bounds.left, oldY = (last.y + other.y) / 2 - bounds.top;
-    const newX = (now.x + other.x) / 2 - bounds.left, newY = (now.y + other.y) / 2 - bounds.top;
-    view.x = newX - (oldX - view.x) * scale / view.scale;
-    view.y = newY - (oldY - view.y) * scale / view.scale;
-    view.scale = scale;
-  } else {
-    view.x += now.x - last.x;
-    view.y += now.y - last.y;
-  }
   touches.set(event.pointerId, now);
-  clampView();
+
+  if (gesture.mode === "move" || gesture.mode === "resize") {
+    adjustImage(dx, dy);
+  } else if (other) {
+    zoom(last, now, other);
+  } else {
+    gesture.trail.push({ at: event.timeStamp, dx, dy });
+    panBy(dx, dy);
+  }
   queueRedraw();
 }
 
-function clampView() {
-  const clamp = (offset, available, size) =>
-    size <= available ? (available - size) / 2 : Math.min(0, Math.max(available - size, offset));
-  view.x = clamp(view.x, bounds.width, PAGE_WIDTH * view.scale);
-  view.y = clamp(view.y, bounds.height, PAGE_HEIGHT * view.scale);
+function touchUp(event) {
+  touches.delete(event.pointerId);
+  if (!gesture) { return; }
+  if (touches.size > 0) {
+    gesture.trail = [];
+    return;
+  }
+
+  const ended = gesture;
+  clearTimeout(ended.holdTimer);
+  finishImage();
+  gesture = null;
+
+  if (ended.mode === "pan") {
+    if (pull >= PULL_TO_ADD && event.type === "pointerup") {
+      pull = 0;
+      addPage();
+    } else if (pull > 0) {
+      settlePull();
+    } else {
+      startGlide(ended, event.timeStamp);
+    }
+  } else if (ended.mode === null && !ended.wasGliding && event.type === "pointerup") {
+    selectAt(ended.start);
+  }
+  queueRedraw();
+}
+
+function endTouches() {
+  if (gesture) {
+    clearTimeout(gesture.holdTimer);
+    finishImage();
+    if (gesture.mode === "pan") { queueRedraw(); }
+  }
+  touches.clear();
+  gesture = null;
+}
+
+function panBy(dx, dy) {
+  if (pull > 0 && dy > 0) {
+    const used = Math.min(pull, dy);
+    pull -= used;
+    dy -= used;
+  }
+  view.x += dx;
+  view.y += dy;
+  const wanted = view.y;
+  clampView();
+  if (dy < 0 && view.y > wanted) { pull += view.y - wanted; }
+}
+
+function zoom(last, now, other) {
+  pull = 0;
+  const oldGap = Math.hypot(last.x - other.x, last.y - other.y) || 1;
+  const newGap = Math.hypot(now.x - other.x, now.y - other.y) || 1;
+  const scale = Math.min(fitScale() * MAX_ZOOM, Math.max(fitScale(), view.scale * newGap / oldGap));
+  // Keep the point that was midway between the fingers midway between them
+  const oldX = (last.x + other.x) / 2 - bounds.left, oldY = (last.y + other.y) / 2 - bounds.top;
+  const newX = (now.x + other.x) / 2 - bounds.left, newY = (now.y + other.y) / 2 - bounds.top;
+  view.x = newX - (oldX - view.x) * scale / view.scale;
+  view.y = newY - (oldY - view.y) * scale / view.scale;
+  view.scale = scale;
+  clampView();
+}
+
+// ---- Motion ----
+
+function animate(step) {
+  const starting = motion === null;
+  motion = step;
+  motionAt = performance.now();
+  if (starting) { requestAnimationFrame(moveFrame); }
+}
+
+function moveFrame(now) {
+  if (!motion) { return; }
+  const elapsed = Math.min(50, Math.max(0, now - motionAt));
+  motionAt = now;
+  if (motion(elapsed)) {
+    requestAnimationFrame(moveFrame);
+    redraw();
+  } else {
+    stopMotion();
+    saveView();
+    showStats();
+  }
+}
+
+function stopMotion() {
+  if (motion) { queueRedraw(); }    // Redraw at full sharpness
+  motion = null;
+  glide = { x: 0, y: 0 };
+}
+
+function startGlide(ended, liftedAt) {
+  const recent = ended.trail.filter((move) => liftedAt - move.at < 80);
+  const speed = { x: 0, y: 0 };
+  if (recent.length > 1) {
+    // The first move covers time before the window, so measure from it to the last
+    const span = Math.max(8, recent[recent.length - 1].at - recent[0].at);
+    for (const move of recent.slice(1)) { speed.x += move.dx / span; speed.y += move.dy / span; }
+  }
+
+  // Swiping again while still gliding the same way builds up speed
+  if (liftedAt - ended.startedAt < 300 && speed.x * ended.carried.x + speed.y * ended.carried.y > 0) {
+    speed.x += ended.carried.x;
+    speed.y += ended.carried.y;
+  }
+
+  const size = Math.hypot(speed.x, speed.y);
+  if (size < 0.05) {
+    saveView();
+    return;
+  }
+  const limit = Math.min(1, MAX_SPEED / size);
+  glide = { x: speed.x * limit, y: speed.y * limit };
+
+  animate((elapsed) => {
+    const slowed = Math.exp(-elapsed / GLIDE_TIME);
+    const travel = GLIDE_TIME * (1 - slowed);
+    const wanted = { x: view.x + glide.x * travel, y: view.y + glide.y * travel };
+    view.x = wanted.x;
+    view.y = wanted.y;
+    clampView();
+    glide.x = view.x === wanted.x ? glide.x * slowed : 0;
+    glide.y = view.y === wanted.y ? glide.y * slowed : 0;
+    return Math.hypot(glide.x, glide.y) > 0.015;
+  });
+}
+
+function settlePull() {
+  animate((elapsed) => {
+    pull *= Math.exp(-elapsed / 60);
+    if (pull < 0.5) { pull = 0; }
+    return pull > 0;
+  });
+}
+
+function scrollToPage(index) {
+  const from = view.y;
+  const target = viewYForPage(index);
+  let progress = 0;
+  animate((elapsed) => {
+    progress = Math.min(1, progress + elapsed / 300);
+    view.y = from + (target - from) * (1 - (1 - progress) ** 3);
+    clampView();
+    return progress < 1;
+  });
+}
+
+// ---- Images ----
+
+async function pasteFromClipboard(position) {
+  closeMenus();
+  try {
+    if (!navigator.clipboard?.read) { throw new Error("this browser doesn't allow it"); }
+    for (const item of await navigator.clipboard.read()) {
+      const type = item.types.find((t) => t.startsWith("image/"));
+      if (type) {
+        await placeImage(await item.getType(type), position);
+        return;
+      }
+    }
+    showMessage("There's no image on the clipboard");
+  } catch (error) {
+    if (error.name !== "NotAllowedError") { showMessage(`Couldn't paste: ${error.message}`); }
+  }
+}
+
+// Put the image in the first open board spot on the page that was pressed, or else the last page
+async function placeImage(blob, position) {
+  const image = await shrinkImage(blob);
+  const id = Math.max(0, ...imageBytes.keys()) + 1;
+  imageBytes.set(id, image.bytes);
+
+  const pressed = position ? pageAt(position) : -1;
+  const index = pressed >= 0 ? pressed : pages.length - 1;
+  const page = pages[index];
+
+  const scale = Math.min(BOARD.width / image.width, BOARD.maxHeight / image.height);
+  const item = { image: id, x: BOARD.x, y: 0, width: image.width * scale, height: image.height * scale };
+  const isOpen = (top) => !page.items.some((other) => other.image
+    && other.y < top + item.height && other.y + other.height > top
+    && other.x < item.x + item.width && other.x + other.width > item.x);
+  item.y = BOARD.tops.find(isOpen) ?? (pressed >= 0 ? toPage(position, index)[1] : BOARD.tops[1]);
+  keepOnPage(item);
+
+  await store.saveImage(id, image.bytes).catch(saveFailed);
+  page.items.push(item);
+  page.undone = [];
+  lastPage = page;
+  savePage(page);
+  select({ page, item });
+  if (!visiblePages().includes(index)) { scrollToPage(index); }
+  queueRedraw();
+  showStats();
+}
+
+function keepOnPage(item) {
+  const round = (n) => Math.round(n * 100) / 100;
+  item.width = round(item.width);
+  item.height = round(item.height);
+  item.x = round(Math.max(0, Math.min(PAGE_WIDTH - item.width, item.x)));
+  item.y = round(Math.max(0, Math.min(PAGE_HEIGHT - item.height, item.y)));
+}
+
+function select(selection) {
+  if (selected?.item === selection?.item) { return; }
+  if (selected) { forgetBitmap(selected.page); }
+  selected = selection;
+  queueRedraw();
+}
+
+function selectAt(start) {
+  if (imageActionAt(start) === "delete") {
+    const { page, item } = selected;
+    select(null);
+    removeItem(page, page.items.indexOf(item));
+    savePage(page);
+    lastPage = page;
+    return;
+  }
+
+  const position = { clientX: start.x, clientY: start.y };
+  const index = pageAt(position);
+  if (index < 0) { select(null); return; }
+  const [x, y] = toPage(position, index);
+  const item = pages[index].items.findLast((i) => i.image && x >= i.x && x <= i.x + i.width && y >= i.y && y <= i.y + i.height);
+  select(item ? { page: pages[index], item } : null);
+}
+
+function selectionCorners() {
+  const { page, item } = selected;
+  const origin = pageOrigin(pages.indexOf(page));
+  return {
+    left: origin.x + item.x * view.scale, right: origin.x + (item.x + item.width) * view.scale,
+    top: origin.y + item.y * view.scale, bottom: origin.y + (item.y + item.height) * view.scale,
+  };
+}
+
+// What a touch at this place does to the selected image, if anything
+function imageActionAt(start) {
+  if (!selected) { return null; }
+  const x = start.x - bounds.left, y = start.y - bounds.top;
+  const { left, top, right, bottom } = selectionCorners();
+  if (Math.hypot(x - right, y - bottom) < 24) { return "resize"; }
+  if (Math.hypot(x - right, y - top) < 24) { return "delete"; }
+  return x >= left && x <= right && y >= top && y <= bottom ? "move" : null;
+}
+
+function adjustImage(dx, dy) {
+  const { item } = selected;
+  if (gesture.mode === "move") {
+    item.x += dx / view.scale;
+    item.y += dy / view.scale;
+  } else {
+    const shape = item.height / item.width;
+    // Follow the finger along the diagonal, stopping at the page edges
+    const grow = (dx + dy * shape) / (1 + shape * shape) / view.scale;
+    item.width = Math.max(36, Math.min(item.width + grow, PAGE_WIDTH - item.x, (PAGE_HEIGHT - item.y) / shape));
+    item.height = item.width * shape;
+  }
+}
+
+function finishImage() {
+  if (gesture?.mode !== "move" && gesture?.mode !== "resize") { return; }
+  const { page, item } = selected;
+  const near = (a, b) => Math.abs(a - b) < SNAP;
+  const top = BOARD.tops.find((t) => near(item.y, t));
+  if (near(item.x, BOARD.x) && top !== undefined) {
+    item.x = BOARD.x;
+    item.y = top;
+    if (near(item.width, BOARD.width)) {
+      item.height *= BOARD.width / item.width;
+      item.width = BOARD.width;
+    }
+  }
+  keepOnPage(item);
+  gesture.mode = "held";
+  savePage(page);
+  queueRedraw();
+}
+
+function drawSelection() {
+  const { left, top, right, bottom } = selectionCorners();
+  pageContext.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  pageContext.strokeStyle = "#0a84ff";
+  pageContext.lineWidth = 2;
+  pageContext.strokeRect(left, top, right - left, bottom - top);
+
+  const handle = (x, y, color) => {
+    pageContext.beginPath();
+    pageContext.arc(x, y, HANDLE_RADIUS, 0, Math.PI * 2);
+    pageContext.fillStyle = color;
+    pageContext.fill();
+    pageContext.strokeStyle = "#fff";
+    pageContext.stroke();
+  };
+  handle(right, bottom, "#0a84ff");
+  handle(right, top, "#b3261e");
+  pageContext.beginPath();
+  for (const side of [-1, 1]) {
+    pageContext.moveTo(right - 3.5, top - 3.5 * side);
+    pageContext.lineTo(right + 3.5, top + 3.5 * side);
+  }
+  pageContext.stroke();
 }
 
 // ---- Commands ----
 
-function toLine(d) {
-  return { d, path: new Path2D(d), segments: countSegments(d) };
+function connectMenu() {
+  const command = (id, action) => element(id).addEventListener("click", () => {
+    closeMenus();
+    action();
+  });
+
+  element("menu-button").addEventListener("click", () => {
+    holdMenu.hidden = true;
+    menu.hidden = !menu.hidden;
+    updateMenu();
+  });
+  // These leave the menu open, to undo several lines in a row
+  element("undo").addEventListener("click", undo);
+  element("redo").addEventListener("click", redo);
+
+  command("erase", () => setErasing(!erasing));
+  command("add-page", addPage);
+  command("go-to-page", goToPage);
+  command("export-page", exportPage);
+  command("export-workbook", exportWorkbook);
+  command("reset", resetWorkbook);
+  command("predict", () => { usePrediction = !usePrediction; saveSettings(); });
+  command("diagnostics", () => { statsPanel.hidden = !statsPanel.hidden; saveSettings(); showStats(); });
+  element("page-cancel").addEventListener("click", () => element("page-dialog").close());
+  element("paste").addEventListener("click", () => pasteFromClipboard(null));
+  element("hold-paste").addEventListener("click", () => pasteFromClipboard(holdPoint));
+}
+
+function updateMenu() {
+  const page = pages[currentPage()];
+  element("undo").disabled = !page.items.length;
+  element("redo").disabled = !page.undone.length;
+  element("erase").textContent = erasing ? "Write" : "Erase";
+  element("predict").textContent = `Pen Prediction: ${usePrediction ? "On" : "Off"}`;
+  element("diagnostics").textContent = statsPanel.hidden ? "Show Diagnostics" : "Hide Diagnostics";
+}
+
+function closeMenus() {
+  menu.hidden = true;
+  holdMenu.hidden = true;
+}
+
+function showHoldMenu(at) {
+  if (!gesture || gesture.mode !== null) { return; }
+  gesture.mode = "held";
+  holdPoint = { clientX: at.x, clientY: at.y };
+  holdMenu.hidden = false;
+  const { width, height } = holdMenu.getBoundingClientRect();
+  holdMenu.style.left = `${Math.max(8, Math.min(innerWidth - width - 8, at.x - width / 2))}px`;
+  holdMenu.style.top = `${Math.max(8, at.y - height - 24)}px`;
+}
+
+function setErasing(value) {
+  erasing = value;
+  const button = element("menu-button");
+  button.classList.toggle("erasing", erasing);
+  button.textContent = erasing ? "Erasing \u22EF" : "\u22EF";
+}
+
+function removeItem(page, index) {
+  const [item] = page.items.splice(index, 1);
+  page.undone.push({ item, index });
+  forgetBitmap(page);
 }
 
 function undo() {
-  if (stroke || !lines.length) { return; }
-  undone.push(lines.pop());
-  redraw();
-  changed();
+  const page = pages[currentPage()];
+  if (stroke || !page.items.length) { return; }
+  select(null);
+  removeItem(page, page.items.length - 1);
+  itemsChanged(page);
 }
 
 function redo() {
-  if (stroke || !undone.length) { return; }
-  lines.push(undone.pop());
-  redraw();
-  changed();
+  const page = pages[currentPage()];
+  if (stroke || !page.undone.length) { return; }
+  const { item, index } = page.undone.pop();
+  page.items.splice(index, 0, item);
+  forgetBitmap(page);
+  itemsChanged(page);
 }
 
-function togglePrediction() {
-  usePrediction = !usePrediction;
-  predictButton.textContent = `Predict: ${usePrediction ? "on" : "off"}`;
+function itemsChanged(page) {
+  lastPage = page;
+  savePage(page);
+  queueRedraw();
+  updateMenu();
+  showStats();
 }
 
-function clearPage() {
-  if (!confirm("Erase this test page and reset the measurements?")) { return; }
-  lines = [];
-  undone = [];
+function addPage() {
+  const page = newPage();
+  pages.push(page);
+  savePage(page);
+  select(null);
+  scrollToPage(pages.length - 1);
+  showStats();
+}
+
+function goToPage() {
+  const dialog = element("page-dialog");
+  const input = element("page-number");
+  dialog.querySelector("label").textContent = `Go to page (1 to ${pages.length})`;
+  input.max = pages.length;
+  input.value = "";
+  dialog.returnValue = "";
+  dialog.onclose = () => {
+    const number = Math.round(Number(input.value));
+    if (dialog.returnValue !== "go" || !number) { return; }
+    stopMotion();
+    view.y = viewYForPage(Math.max(1, Math.min(pages.length, number)) - 1);
+    clampView();
+    saveView();
+    queueRedraw();
+    showStats();
+  };
+  dialog.showModal();
+}
+
+async function resetWorkbook() {
+  const count = pages.length === 1 ? "the only page" : `all ${pages.length} pages`;
+  if (!confirm(`Erase ${count}? This can't be undone.\n\nUse Export Workbook first if you want to keep a copy.`)) { return; }
+  try {
+    await store.reset();
+  } catch (error) {
+    alert(`Nothing was erased: ${error.message}`);
+    return;
+  }
+  stopMotion();
+  forgetBitmaps();
+  selected = null;
+  lastPage = null;
+  pages = [newPage()];
+  imageBytes.clear();
+  imageBitmaps.clear();
   measured = newMeasurements();
-  redraw();
-  changed();
+  view = { x: 0, y: 0, scale: fitScale() };
+  clampView();
+  saveView();
+  queueRedraw();
+  showStats();
 }
 
-async function exportPage() {
-  const file = new File([pageToSvg(lines.map((line) => line.d), backgroundHref)], "wordnotes-page.svg", { type: "image/svg+xml" });
+// ---- Export ----
+
+function toSvg(page, templateHref, imageHref) {
+  const images = page.items.filter((item) => item.image).map((item) => ({ ...item, href: imageHref(item.image) }));
+  return pageToSvg(templateHref, images, page.items.filter((item) => item.d).map((item) => item.d));
+}
+
+// One file that contains its own images, so it still works after being moved
+function exportPage() {
+  const index = currentPage();
+  const svg = toSvg(pages[index], toDataUrl(templateBytes), (id) => toDataUrl(imageBytes.get(id)));
+  share(new File([svg], `wordnotes-page-${pageNumber(index)}.svg`, { type: "image/svg+xml" }));
+}
+
+// A ZIP of small SVGs that share one template, with each board in its own file
+function exportWorkbook() {
+  const encoder = new TextEncoder();
+  const used = new Set(pages.flatMap((page) => page.items.map((item) => item.image)));
+  const files = [
+    { name: "template.png", bytes: templateBytes },
+    ...[...imageBytes].filter(([id]) => used.has(id)).map(([id, bytes]) => ({ name: `images/${id}.png`, bytes })),
+    ...pages.map((page, i) => ({
+      name: `page-${pageNumber(i)}.svg`,
+      bytes: encoder.encode(toSvg(page, "template.png", (id) => `images/${id}.png`)),
+    })),
+  ];
+  const now = new Date();
+  const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+  share(new File(zip(files, now), `wordnotes-${date}.zip`, { type: "application/zip" }));
+}
+
+const pageNumber = (index) => String(index + 1).padStart(3, "0");
+
+function toDataUrl(bytes) {
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 8192) { text += String.fromCharCode(...bytes.subarray(i, i + 8192)); }
+  return `data:image/png;base64,${btoa(text)}`;
+}
+
+async function share(file) {
   if (navigator.canShare?.({ files: [file] })) {
     try {
       await navigator.share({ files: [file] });
@@ -349,42 +1252,18 @@ async function exportPage() {
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 }
 
-async function toDataUrl(url) {
-  try {
-    const blob = await (await fetch(url)).blob();
-    return await new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result);
-      reader.onerror = reject;
-      reader.readAsDataURL(blob);
-    });
-  } catch {
-    return url;
-  }
+function showMessage(text) {
+  const message = element("message");
+  message.textContent = text;
+  message.hidden = false;
+  clearTimeout(messageTimer);
+  messageTimer = setTimeout(() => { message.hidden = true; }, 3000);
 }
 
-function changed() {
-  undoButton.disabled = !lines.length;
-  redoButton.disabled = !undone.length;
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(lines.map((line) => line.d)));
-  } catch { /* The test still works without saving */ }
-  showStats();
-}
-
-function load() {
-  try {
-    lines = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "[]").map(toLine);
-  } catch {
-    lines = [];
-  }
-  undoButton.disabled = !lines.length;
-}
-
-// ---- Measurements ----
+// ---- Diagnostics ----
 
 function newMeasurements() {
-  return { samples: 0, predicted: 0, recovered: 0, penTime: 0, delays: [], frames: [], fits: [] };
+  return { samples: 0, predicted: 0, recovered: 0, penTime: 0, peakMemory: 0, delays: [], frames: [], fits: [] };
 }
 
 function record(list, value) {
@@ -398,22 +1277,17 @@ function percentile(list, fraction) {
   return sorted[Math.floor((sorted.length - 1) * fraction)];
 }
 
-// Runs every frame while the pen is down
-function onFrame(now) {
-  if (!stroke) { return; }
-  if (lastFrameAt) { record(measured.frames, now - lastFrameAt); }
-  lastFrameAt = now;
-  drewThisFrame = false;
-  if (drawPending) { drawMove(); }
-  frameRequest = requestAnimationFrame(onFrame);
-}
-
 function showStats() {
   if (statsPanel.hidden) { return; }
   const ms = (value) => Number.isNaN(value) ? "-" : `${value.toFixed(1)} ms`;
+  const kb = (bytes) => `${(bytes / 1000).toFixed(1)} KB`;
+  const mb = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
   const yesNo = (value) => value ? "yes" : "no";
-  const segments = lines.reduce((sum, line) => sum + line.segments, 0);
-  const bytes = pageToSvg(lines.map((line) => line.d), "template.png").length;
+  const index = currentPage();
+  const page = pages[index];
+  const lines = page.items.filter((item) => item.d);
+  const segments = lines.reduce((sum, line) => sum + countSegments(line.d), 0);
+  const images = page.items.reduce((sum, item) => sum + (item.image ? imageBytes.get(item.image).length : 0), 0);
   const frame = percentile(measured.frames, 0.5);
   const installed = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
 
@@ -425,11 +1299,16 @@ function showStats() {
     ["Predicted points", measured.predicted || "none yet"],
     ["Late pen-downs recovered", measured.recovered],
     ["Curve fit, slow 5%", ms(percentile(measured.fits, 0.95))],
+    ["Page", `${index + 1} of ${pages.length}`],
     ["Lines / curves", `${lines.length} / ${segments}`],
-    ["Page SVG", `${(bytes / 1000).toFixed(1)} KB`],
+    ["Page writing", kb(toSvg(page, "template.png", (id) => `images/${id}.png`).length)],
+    ["Page images", kb(images)],
+    ["Whole notebook", mb(notebookSize())],
+    ["Drawing memory, estimated", mb(drawingMemory())],
+    ["Drawing memory, highest", mb(measured.peakMemory)],
     ["Low-latency canvas", yesNo(liveContext.getContextAttributes?.().desynchronized)],
+    ["Protected storage", yesNo(isPersisted)],
     ["Running as", installed ? "installed app" : "browser tab"],
-    ["Secure (HTTPS)", yesNo(window.isSecureContext)],
     ["Version", version],
   ];
   statsPanel.replaceChildren(...rows.flatMap(([name, value]) => {
@@ -454,6 +1333,7 @@ async function registerServiceWorker() {
     const registration = await navigator.serviceWorker.register("./service-worker.js", { updateViaCache: "none" });
     (await navigator.serviceWorker.ready).active.postMessage("getVersion");
 
+    registration.update().catch(() => { /* Offline */ });
     // Installed apps can stay open for days, so also look for a new release on each return.
     // It downloads in the background and is used the next time the app starts.
     document.addEventListener("visibilitychange", () => {

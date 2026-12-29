@@ -32,10 +32,42 @@ export function countSegments(path) {
   return curves ? curves.match(/-?[\d.]+/g).length / 6 : 1;
 }
 
-export function pageToSvg(paths, backgroundHref) {
+// Points along a path from strokeToPath, close enough together to test what touches it
+export function pathToPoints(path) {
+  const numbers = path.match(/-?(\d+\.?\d*|\.\d+)/g).map(Number);
+  let at = [numbers[0], numbers[1]];
+  const points = [at];
+  if (!path.includes("c")) { return points; }
+
+  for (let i = 2; i < numbers.length; i += 6) {
+    const [x1, y1, x2, y2, x3, y3] = numbers.slice(i, i + 6);
+    const [x, y] = at;
+    const curve = [at, [x + x1, y + y1], [x + x2, y + y2], [x + x3, y + y3]];
+    for (let step = 1; step <= 8; step++) { points.push(evaluate(curve, step / 8)); }
+    at = curve[3];
+  }
+  return points;
+}
+
+// Distance from a point to a line drawn through 'points'
+export function distanceToPoints(point, points) {
+  let nearest = distance(point, points[0]);
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1], d = sub(points[i], a);
+    const lengthSquared = dot(d, d);
+    const t = lengthSquared ? Math.min(1, Math.max(0, dot(sub(point, a), d) / lengthSquared)) : 0;
+    nearest = Math.min(nearest, distance(point, along(a, d, t)));
+  }
+  return nearest;
+}
+
+// images: [{ href, x, y, width, height }]; paths: ['M...', ...] in the order drawn
+export function pageToSvg(backgroundHref, images, paths) {
+  const image = (href, x, y, width, height) => `<image href="${href}" x="${x}" y="${y}" width="${width}" height="${height}"/>`;
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${PAGE_WIDTH} ${PAGE_HEIGHT}">`,
-    `<image href="${backgroundHref}" width="${PAGE_WIDTH}" height="${PAGE_HEIGHT}"/>`,
+    image(backgroundHref, 0, 0, PAGE_WIDTH, PAGE_HEIGHT),
+    ...images.map((i) => image(i.href, i.x, i.y, i.width, i.height)),
     `<g fill="none" stroke="#000" stroke-width="${LINE_WIDTH}" stroke-linecap="round" stroke-linejoin="round">`,
     ...paths.map((d) => `<path d="${d}"/>`),
     `</g>`,

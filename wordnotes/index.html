@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Wordnotes">
-  <meta name="theme-color" content="#121213">
+  <meta name="theme-color" content="#3a3a3c">
   <title>Wordnotes</title>
 
   <link rel="stylesheet" href="./styles.css">
@@ -15,19 +15,48 @@
   <script src="./script.js" type="module"></script>
 </head>
 <body>
-  <header>
-    <button id="undo" disabled>Undo</button>
-    <button id="redo" disabled>Redo</button>
-    <span class="spacer"></span>
-    <button id="predict">Predict: on</button>
-    <button id="toggle-stats">Stats</button>
-    <button id="export">Export</button>
-    <button id="clear">Clear</button>
-  </header>
   <main id="stage">
     <canvas id="page"></canvas>
     <canvas id="live"></canvas>
-    <dl id="stats"></dl>
   </main>
+
+  <button id="menu-button" aria-label="Menu" aria-haspopup="true">&#8943;</button>
+  <div id="menu" class="popup" hidden>
+    <div class="pair">
+      <button id="undo">Undo</button>
+      <button id="redo">Redo</button>
+    </div>
+    <button id="erase">Erase</button>
+    <button id="paste">Paste Image</button>
+    <hr>
+    <button id="add-page">Add Page</button>
+    <button id="go-to-page">Go To Page&hellip;</button>
+    <hr>
+    <button id="export-page">Export Page</button>
+    <button id="export-workbook">Export Workbook</button>
+    <hr>
+    <button id="predict"></button>
+    <button id="diagnostics"></button>
+    <hr>
+    <button id="reset" class="danger">Reset Workbook&hellip;</button>
+  </div>
+
+  <div id="hold-menu" class="popup" hidden>
+    <button id="hold-paste">Paste Image</button>
+  </div>
+
+  <dialog id="page-dialog">
+    <form method="dialog">
+      <label for="page-number"></label>
+      <input id="page-number" type="number" inputmode="numeric" min="1" step="1" required>
+      <div class="pair">
+        <button type="button" id="page-cancel">Cancel</button>
+        <button value="go">Go</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dl id="stats" hidden></dl>
+  <div id="message" role="status" hidden></div>
 </body>
 </html>

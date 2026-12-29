@@ -11,41 +11,18 @@ html, body {
 }
 
 body {
-  display: flex;
-  flex-direction: column;
   color: white;
-  background-color: hsl(240, 3%, 7%);
+  background-color: #3a3a3c;
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
 }
 
-header {
-  display: flex;
-  gap: 0.5em;
-  padding: 0.4em;
-  padding-top: calc(0.4em + env(safe-area-inset-top));
-}
-
-.spacer { flex-grow: 1; }
-
-button {
-  min-height: 44px;
-  padding: 0 0.9em;
-  font-size: 1rem;
-  color: white;
-  background-color: hsl(240, 3%, 7%);
-  border: 1px solid hsl(240, 2%, 23%);
-  border-radius: 0.25em;
-  touch-action: manipulation;
-}
-
-button:disabled { color: hsl(240, 2%, 40%); }
+[hidden] { display: none !important; }
 
 #stage {
-  position: relative;
-  flex-grow: 1;
-  min-height: 0;
+  position: fixed;
+  inset: env(safe-area-inset-top) 0 0 0;
   overflow: hidden;
   touch-action: none;
 }
@@ -57,8 +34,84 @@ canvas {
   height: 100%;
 }
 
+button {
+  min-height: 44px;
+  padding: 0 1em;
+  font-size: 1rem;
+  color: white;
+  background-color: transparent;
+  border: 0;
+  border-radius: 0.4em;
+  touch-action: manipulation;
+}
+
+button:active { background-color: hsl(240, 2%, 30%); }
+button:disabled { color: hsl(240, 2%, 45%); }
+.danger { color: #ff8a80; }
+
+.pair { display: flex; }
+.pair button { flex: 1; }
+
+#menu-button {
+  position: fixed;
+  top: calc(0.5em + env(safe-area-inset-top));
+  right: calc(0.5em + env(safe-area-inset-right));
+  min-width: 44px;
+  padding: 0 0.6em;
+  font-size: 1.1rem;
+  background-color: hsla(240, 3%, 7%, 0.8);
+}
+
+#menu-button.erasing { background-color: #b3261e; }
+
+.popup {
+  position: fixed;
+  padding: 0.3em;
+  background-color: hsl(240, 3%, 12%);
+  border: 1px solid hsl(240, 2%, 30%);
+  border-radius: 0.6em;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+}
+
+#menu {
+  top: calc(0.5em + 52px + env(safe-area-inset-top));
+  right: calc(0.5em + env(safe-area-inset-right));
+  width: 230px;
+  max-height: calc(100% - 80px - env(safe-area-inset-top));
+  overflow-y: auto;
+}
+
+#menu > button { display: block; width: 100%; text-align: left; }
+#menu .pair button { text-align: left; }
+
+hr {
+  margin: 0.3em 0;
+  border: 0;
+  border-top: 1px solid hsl(240, 2%, 25%);
+}
+
+dialog {
+  padding: 1.2em;
+  color: white;
+  background-color: hsl(240, 3%, 12%);
+  border: 1px solid hsl(240, 2%, 30%);
+  border-radius: 0.6em;
+}
+
+dialog input {
+  display: block;
+  width: 100%;
+  margin: 0.6em 0;
+  padding: 0.5em;
+  font-size: 1.3rem;
+  color: white;
+  background-color: hsl(240, 3%, 7%);
+  border: 1px solid hsl(240, 2%, 30%);
+  border-radius: 0.3em;
+}
+
 #stats {
-  position: absolute;
+  position: fixed;
   left: 0.5em;
   bottom: calc(0.5em + env(safe-area-inset-bottom));
   display: grid;
@@ -73,5 +126,16 @@ canvas {
   pointer-events: none;
 }
 
-#stats[hidden] { display: none; }
 #stats dd { margin: 0; text-align: right; }
+
+#message {
+  position: fixed;
+  left: 50%;
+  bottom: calc(2em + env(safe-area-inset-bottom));
+  max-width: 90%;
+  padding: 0.8em 1.2em;
+  background-color: hsl(240, 3%, 12%);
+  border-radius: 0.6em;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
