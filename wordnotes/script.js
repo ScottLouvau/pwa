@@ -1,7 +1,8 @@
 import {
   strokeToPath, countSegments, pathToPoints, distanceToPoints, movePath, boundsOf, isInside, PAGE_WIDTH, PAGE_HEIGHT, LINE_WIDTH,
 } from "./ink.js";
-import { pageToSvg, svgToPage, drawTemplate, OUTSIDE_COLOR } from "./page.js";
+import { pageToBinary, binaryToPage } from "./binary.js";
+import { pageToSvg, svgToPage, splitItems, joinItems, drawTemplate, OUTSIDE_COLOR } from "./page.js";
 import { shrinkImage } from "./png.js";
 import { SVG_TYPE, readSvg, imageType, decodeImage } from "./svg.js";
 import { zip, unzip } from "./zip.js";
@@ -43,7 +44,7 @@ const menu = element("menu");
 const holdMenu = element("hold-menu");
 const statsPanel = element("stats");
 
-// Each page is { items, undone, bitmap, inUse }. Items are in the order added:
+// Each page is { items, undone, bitmap, inUse, inkSize }, where inkSize is its saved size in bytes without images. Items are in the order added:
 //   line:  { d, t, path, points }, where path and points are made from d when needed.
 //          t is the pause before the line, in tenths of a second. It's undefined if unknown.
 //   image: { image, x, y, width, height }
@@ -83,6 +84,7 @@ let version = "not cached";
 let measured = newMeasurements();
 let lastFrameAt = 0;
 let messageTimer = 0;
+let isReadingWords = false;
 
 startup();
 
@@ -118,7 +120,7 @@ async function loadNotebook() {
   try {
     await store.open();
     const saved = await store.load();
-    pages = saved.pages.map((items) => newPage(items.map((item) => item.d ? newLine(item.d, item.t) : item)));
+    pages = saved.pages.map((bytes) => newPage(toItems(binaryToPage(bytes)), bytes.length));
     for (const [id, bytes] of saved.images) { imageBytes.set(id, bytes); }
 
     // Remove images that were undone or deleted before the app last closed
@@ -133,7 +135,10 @@ async function loadNotebook() {
       localStorage.removeItem("wordnotes-pen-test");
     }
   } catch (error) {
-    if (!pages.length) { pages = [newPage()]; }
+    if (!pages.length) {
+      store.close();    // So that a blank page can't replace one that couldn't be read
+      pages = [newPage()];
+    }
     saveFailed(error);
   }
 }
@@ -147,8 +152,8 @@ function takePenTestLines() {
   }
 }
 
-function newPage(items = []) {
-  return { items, undone: [], bitmap: null, inUse: false };
+function newPage(items = [], inkSize = 0) {
+  return { items, undone: [], bitmap: null, inUse: false, inkSize };
 }
 
 function newLine(d, t) {
@@ -160,10 +165,13 @@ function linePath(line) {
 }
 
 function forStorage(page) {
-  return page.items.map((item) => {
-    if (!item.d) { return { ...item }; }
-    return item.t === undefined ? { d: item.d } : { d: item.d, t: item.t };
-  });
+  const bytes = pageToBinary(splitItems(page.items));
+  page.inkSize = bytes.length;
+  return bytes;
+}
+
+function toItems({ images, lines }) {
+  return joinItems({ images, lines: lines.map(({ d, t }) => newLine(d, t)) });
 }
 
 function savePage(page) {
@@ -350,11 +358,11 @@ function drawingMemory() {
 
 // What a page's writing and images take up in storage, in bytes
 function pageSize(page) {
-  let text = 0, images = 0;
+  let images = 0;
   for (const item of page.items) {
-    if (item.d) { text += item.d.length; } else { images += imageBytes.get(item.image).length; }
+    if (item.image) { images += imageBytes.get(item.image).length; }
   }
-  return { text, images };
+  return { ink: page.inkSize, images };
 }
 
 function drawPage(index) {
@@ -1277,7 +1285,12 @@ function connectMenu() {
   command("delete-page", deletePage);
   command("import", () => element("import-file").click());
   command("export-page", exportPage);
-  command("export-workbook", exportWorkbook);
+  command("export-workbook", () => element("export-dialog").showModal());
+  // Shared directly from these taps, because Safari doesn't allow it any later
+  element("export-compact").addEventListener("click", () => exportWorkbook(true));
+  element("export-svg").addEventListener("click", () => exportWorkbook(false));
+  command("export-words", exportWords);
+  element("share-words").addEventListener("click", shareWords);
   command("reset", resetWorkbook);
   command("predict", () => { usePrediction = !usePrediction; saveSettings(); });
   command("diagnostics", () => { statsPanel.hidden = !statsPanel.hidden; saveSettings(); showStats(); });
@@ -1418,7 +1431,7 @@ async function resetWorkbook() {
   const count = pages.length === 1 ? "the only page" : `all ${pages.length} pages`;
   if (!confirm(`Erase ${count}? This can't be undone.\n\nUse Export Workbook first if you want to keep a copy.`)) { return; }
   try {
-    await store.replaceAll([[]], new Map());
+    await store.replaceAll([forStorage(newPage())], new Map());
   } catch (error) {
     alert(`Nothing was erased: ${error.message}`);
     return;
@@ -1479,14 +1492,21 @@ async function importPage(bytes) {
 async function importWorkbook(name, bytes) {
   const files = await unzip(bytes);
   // The pages may be inside a folder, if the export was unpacked and zipped again
-  const found = [...files.keys()].map((path) => /^(?!__MACOSX)(.*\/)?page-(\d+)\.svg$/.exec(path)).filter(Boolean);
+  const found = [...files.keys()].map((path) => /^(?!__MACOSX)(.*\/)?page-(\d+)\.(svg|ink)$/.exec(path)).filter(Boolean);
   found.sort((a, b) => a[2] - b[2]);
   if (!found.length) { throw new Error("there are no Wordnotes pages in it"); }
   if (found.some((match, i) => Number(match[2]) !== i + 1)) { throw new Error("some of its pages are missing"); }
 
   const images = new Map();
-  const newPages = found.map(([path, folder = ""]) => newPage(
-    readPage(files.get(path), images, images.size + 1, (href) => href.startsWith("data:") ? fromDataUrl(href) : files.get(folder + href))));
+  const newPages = found.map(([path, folder = "", , type]) => {
+    const bytes = files.get(path);
+    if (type === "svg") {
+      const findImage = (href) => href.startsWith("data:") ? fromDataUrl(href) : files.get(folder + href);
+      return newPage(readPage(bytes, images, images.size + 1, findImage));
+    }
+    const findImage = ({ image }) => files.get(`${folder}images/${image}.svg`) ?? files.get(`${folder}images/${image}.png`);
+    return newPage(addImages(binaryToPage(bytes), images, images.size + 1, findImage));
+  });
 
   const count = (n) => n === 1 ? "1 page" : `${n} pages`;
   const question = `Replace your whole workbook (${count(pages.length)}) with ${name} (${count(newPages.length)})?`;
@@ -1498,18 +1518,18 @@ async function importWorkbook(name, bytes) {
 
 // Turn an exported SVG into page items, adding its images to 'images' with ids from 'nextId' up
 function readPage(bytes, images, nextId, findImage) {
-  const page = svgToPage(new TextDecoder().decode(bytes));
-  const boards = page.images.map(({ href, x, y, width, height }) => {
-    const data = findImage(href);
+  return addImages(svgToPage(new TextDecoder().decode(bytes)), images, nextId, ({ href }) => findImage(href));
+}
+
+function addImages(page, images, nextId, findImage) {
+  const boards = page.images.map((board) => {
+    const data = findImage(board);
     if (!imageType(data)) { throw new Error("an image in it is missing or damaged"); }
     images.set(nextId, data);
-    return { image: nextId++, x, y, width, height };
+    const { x, y, width, height, after } = board;
+    return { image: nextId++, x, y, width, height, after };
   });
-
-  // Put images back between the lines they were added between. Last first, so earlier spots don't shift.
-  const items = page.lines.map(({ d, t }) => newLine(d, t));
-  for (let i = boards.length - 1; i >= 0; i--) { items.splice(page.images[i].after, 0, boards[i]); }
-  return items;
+  return toItems({ images: boards, lines: page.lines });
 }
 
 function fromDataUrl(url) {
@@ -1520,11 +1540,8 @@ function fromDataUrl(url) {
 // ---- Export ----
 
 function toSvg(page, imageHref) {
-  const images = [], lines = [];
-  for (const item of page.items) {
-    if (item.d) { lines.push(item); } else { images.push({ ...item, href: imageHref(item.image), after: lines.length }); }
-  }
-  return pageToSvg(images, lines);
+  const { images, lines } = splitItems(page.items);
+  return pageToSvg(images.map((image) => ({ ...image, href: imageHref(image.image) })), lines);
 }
 
 // One file that contains its own images, so it still works after being moved
@@ -1534,22 +1551,67 @@ function exportPage() {
   share(new File([svg], `wordnotes-page-${pageNumber(index)}.svg`, { type: "image/svg+xml" }));
 }
 
-// A ZIP of small SVGs, with each board in its own file
-function exportWorkbook() {
+// A ZIP with a file for each page, in the binary format or as an SVG, and one for each board
+function exportWorkbook(isCompact) {
+  element("export-dialog").close();
   const encoder = new TextEncoder();
   const used = new Set(pages.flatMap((page) => page.items.map((item) => item.image)));
   const imageName = (id) => `images/${id}.${imageType(imageBytes.get(id)) === SVG_TYPE ? "svg" : "png"}`;
   const files = [
     ...[...imageBytes].filter(([id]) => used.has(id)).map(([id, bytes]) => ({ name: imageName(id), bytes })),
     ...pages.map((page, i) => ({
-      name: `page-${pageNumber(i)}.svg`,
-      bytes: encoder.encode(toSvg(page, imageName)),
+      name: `page-${pageNumber(i)}.${isCompact ? "ink" : "svg"}`,
+      bytes: isCompact ? pageToBinary(splitItems(page.items)) : encoder.encode(toSvg(page, imageName)),
     })),
   ];
   const now = new Date();
-  const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
-  share(new File(zip(files, now), `wordnotes-${date}.zip`, { type: "application/zip" }));
+  share(new File(zip(files, now), `wordnotes-${fileDate(now)}${isCompact ? "-compact" : ""}.zip`, { type: "application/zip" }));
 }
+
+// Read the date, guesses and candidate words on every page, and show them to check before sharing
+async function exportWords() {
+  if (isReadingWords) { return; }
+  isReadingWords = true;
+  try {
+    const { readGames, settleDates, formatGames } = await import("./reader/log.js");
+    const book = [...pages];
+    const games = [];
+    for (const [i, page] of book.entries()) {
+      showMessage(`Reading page ${i + 1} of ${book.length}`);
+      // Let the message appear, and never hold up the pen
+      do { await new Promise((resolve) => setTimeout(resolve, 20)); } while (isPenBusy());
+      const { lines, boards } = forReading(page);
+      games.push(readGames(lines, boards));
+    }
+    settleDates(games);
+    const texts = games.map((pageGames, i) => formatGames(pageGames, i + 1));
+    element("message").hidden = true;
+    element("words").textContent = texts.filter(Boolean).join("\n\n") || "No words found.";
+    element("words-dialog").showModal();
+  } catch (error) {
+    console.error(error);
+    alert(`Couldn't read the words: ${error.message}`);
+  } finally {
+    isReadingWords = false;
+  }
+}
+
+function forReading(page) {
+  const lines = [], boards = [];
+  for (const item of page.items) {
+    if (item.d) { lines.push(item.d); continue; }
+    const bytes = imageBytes.get(item.image);
+    boards.push({ y: item.y, after: lines.length, svg: imageType(bytes) === SVG_TYPE ? new TextDecoder().decode(bytes) : null });
+  }
+  return { lines, boards };
+}
+
+// Separate from reading, because Safari only allows sharing right after a tap
+function shareWords() {
+  share(new File([element("words").textContent + "\n"], `wordnotes-words-${fileDate(new Date())}.txt`, { type: "text/plain" }));
+}
+
+const fileDate = (now) => [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
 
 const pageNumber = (index) => String(index + 1).padStart(3, "0");
 
@@ -1605,21 +1667,21 @@ function showStats() {
   if (statsPanel.hidden) { return; }
   const number = (value, digits) => Number.isFinite(value) ? value.toFixed(digits) : "-";
   const group = (values, unit, digits = 1) => `${values.map((value) => number(value, digits)).join(" / ")} ${unit}`;
-  const sizes = ({ text, images }, divisor, unit, digits) => group([text / divisor, images / divisor, (text + images) / divisor], unit, digits);
+  const sizes = ({ ink, images }, divisor, unit, digits) => group([ink / divisor, images / divisor, (ink + images) / divisor], unit, digits);
   const index = currentPage();
   const page = pages[index];
   const lines = page.items.filter((item) => item.d);
   const segments = lines.reduce((sum, line) => sum + countSegments(line.d), 0);
-  const book = { text: 0, images: 0 };
-  for (const { text, images } of pages.map(pageSize)) { book.text += text; book.images += images; }
+  const book = { ink: 0, images: 0 };
+  for (const { ink, images } of pages.map(pageSize)) { book.ink += ink; book.images += images; }
   const { delays, frames, fits, samples, penTime } = measured;
   const installed = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
 
   const rows = [
     ["Page", `${index + 1} of ${pages.length}`],
     ["Lines / Curves", `${lines.length} / ${segments}`],
-    ["Page Size (Text / Image / Total)", sizes(pageSize(page), 1e3, "KB")],
-    ["Book Size (Text / Image / Total)", sizes(book, 1e6, "MB", 2)],
+    ["Page Size (Ink / Image / Total)", sizes(pageSize(page), 1e3, "KB")],
+    ["Book Size (Ink / Image / Total)", sizes(book, 1e6, "MB", 2)],
     ["Drawing Memory (Now / Peak)", group([drawingMemory() / 1e6, measured.peakMemory / 1e6], "MB")],
     ["", ""],
     ["Draw Latency (Typical / P95)", group([percentile(delays, 0.5), percentile(delays, 0.95)], "ms")],

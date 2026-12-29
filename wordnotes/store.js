@@ -1,16 +1,41 @@
 // Saves the notebook in IndexedDB.
-//   pages:  page index -> [{ d, t } or { image, x, y, width, height }, ...] in the order added
+//   pages:  page index -> bytes from pageToBinary
 //   images: image id   -> PNG or SVG bytes
+import { pageToBinary } from "./binary.js";
+import { splitItems } from "./page.js";
 
 let database;
 
 export async function open() {
-  const request = indexedDB.open("wordnotes", 1);
-  request.onupgradeneeded = () => {
-    request.result.createObjectStore("pages");
-    request.result.createObjectStore("images");
+  const request = indexedDB.open("wordnotes", 2);
+  request.onupgradeneeded = ({ oldVersion }) => {
+    if (oldVersion === 1) {
+      convertPages(request.transaction.objectStore("pages"));
+    } else {
+      request.result.createObjectStore("pages");
+      request.result.createObjectStore("images");
+    }
   };
-  database = await finished(request);
+  const blocked = new Promise((resolve, reject) => {
+    request.onblocked = () => reject(new Error("Wordnotes is open in another window. Close both, then open it again."));
+  });
+  database = await Promise.race([finished(request), blocked]);
+}
+
+// Before v11, each page was a list of { d, t } or { image, x, y, width, height }.
+// If any page fails, the upgrade is canceled and they're all left as they were.
+function convertPages(pages) {
+  pages.openCursor().onsuccess = ({ target: { result: cursor } }) => {
+    if (!cursor) { return; }
+    cursor.update(pageToBinary(splitItems(cursor.value)));
+    cursor.continue();
+  };
+}
+
+// Nothing can be saved after this
+export function close() {
+  database?.close();
+  database = null;
 }
 
 export async function load() {
@@ -25,10 +50,10 @@ export async function load() {
 }
 
 // Add or replace a page along with images it needs: all of it is saved, or none
-export function savePageWithImages(index, items, newImages) {
+export function savePageWithImages(index, page, newImages) {
   return write((pages, images) => {
     newImages.forEach((bytes, id) => images.put(bytes, id));
-    pages.put(items, index);
+    pages.put(page, index);
   });
 }
 
@@ -37,20 +62,20 @@ export function replaceAll(newPages, newImages) {
   return write((pages, images) => {
     pages.clear();
     images.clear();
-    newPages.forEach((items, index) => pages.put(items, index));
+    newPages.forEach((page, index) => pages.put(page, index));
     newImages.forEach((bytes, id) => images.put(bytes, id));
   });
 }
 
-export function savePage(index, items) {
-  return write((pages) => pages.put(items, index));
+export function savePage(index, page) {
+  return write((pages) => pages.put(page, index));
 }
 
 // Replace every page from this index on, so that later pages move together when one is removed
 export function replacePagesFrom(index, newPages) {
   return write((pages) => {
     pages.delete(IDBKeyRange.lowerBound(index));
-    newPages.forEach((items, i) => pages.put(items, index + i));
+    newPages.forEach((page, i) => pages.put(page, index + i));
   });
 }
 

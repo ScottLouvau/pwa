@@ -120,6 +120,37 @@ dialog input {
   border-radius: 0.3em;
 }
 
+#export-dialog { max-width: 340px; }
+#export-dialog h2 { margin: 0 0 0.6em; font-size: 1.1rem; }
+
+#export-dialog button {
+  display: block;
+  width: 100%;
+  margin-top: 0.6em;
+  padding: 0.7em 1em;
+  font-size: 0.9rem;
+  line-height: 1.4;
+}
+
+#export-dialog > button {
+  text-align: left;
+  border: 1px solid hsl(240, 2%, 30%);
+}
+
+#export-dialog b { font-size: 1rem; }
+
+#words {
+  max-height: 65vh;
+  margin: 0 0 1em;
+  overflow: auto;
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 0.9rem;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 #stats {
   position: fixed;
   left: 0.5em;

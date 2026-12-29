@@ -48,7 +48,8 @@
     <hr>
     <button id="import">Import&hellip;</button>
     <button id="export-page">Export Page</button>
-    <button id="export-workbook">Export Workbook</button>
+    <button id="export-workbook">Export Workbook&hellip;</button>
+    <button id="export-words">Export Words&hellip;</button>
     <hr>
     <button id="predict"></button>
     <button id="diagnostics"></button>
@@ -69,6 +70,21 @@
         <button type="button" id="page-cancel">Cancel</button>
         <button value="go">Go</button>
       </div>
+    </form>
+  </dialog>
+
+  <dialog id="export-dialog">
+    <h2>Export Workbook</h2>
+    <button id="export-compact"><b>Compact</b><br>Much smaller. Only Wordnotes can open it.</button>
+    <button id="export-svg"><b>SVG</b><br>Pages open in any browser or drawing app.</button>
+    <form method="dialog"><button>Cancel</button></form>
+  </dialog>
+
+  <dialog id="words-dialog">
+    <pre id="words"></pre>
+    <form method="dialog" class="pair">
+      <button>Close</button>
+      <button type="button" id="share-words">Share</button>
     </form>
   </dialog>
 

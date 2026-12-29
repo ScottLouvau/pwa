@@ -35,6 +35,18 @@ export function countSegments(path) {
   return curves ? curves.match(/-?(\d+\.?\d*|\.\d+)/g).length / 6 : 1;
 }
 
+// A path's numbers in units of 1/PRECISION: its start, then six for each curve. A dot is only a start.
+export function pathToIntegers(path) {
+  const [start, curves = ""] = path.split("c");
+  const integers = (text) => (text.match(/-?(\d+\.?\d*|\.\d+)/g) ?? []).map((n) => Math.round(n * PRECISION));
+  return [...integers(start).slice(0, 2), ...integers(curves)];
+}
+
+export function integersToPath(integers) {
+  const start = "M" + join(integers.slice(0, 2));
+  return start + (integers.length > 2 ? "c" + join(integers.slice(2)) : "h.1");
+}
+
 // Points along a path from strokeToPath, close enough together to test what touches it
 export function pathToPoints(path) {
   const numbers = path.match(/-?(\d+\.?\d*|\.\d+)/g).map(Number);
@@ -231,20 +243,19 @@ function refine(c, point, t) {
 function segmentsToPath(segments) {
   const round = (p) => [Math.round(p[0] * PRECISION), Math.round(p[1] * PRECISION)];
   let at = round(segments[0][0]);
-  let path = "M" + join(at) + "c";
-  const numbers = [];
+  const numbers = [...at];
   for (const [, c1, c2, end] of segments) {
     const next = round(end);
     // Relative to the rounded start, so rounding never accumulates
     numbers.push(...sub(round(c1), at), ...sub(round(c2), at), ...sub(next, at));
     at = next;
   }
-  return path + join(numbers);
+  return integersToPath(numbers);
 }
 
 // A tap: a tiny line that round caps turn into a dot
 function dotPath(p) {
-  return "M" + join([Math.round(p[0] * PRECISION), Math.round(p[1] * PRECISION)]) + "h.1";
+  return integersToPath([Math.round(p[0] * PRECISION), Math.round(p[1] * PRECISION)]);
 }
 
 // Numbers are separated only where they'd run together: "1.5.2-3" is 1.5, .2, -3

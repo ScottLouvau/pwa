@@ -32,7 +32,25 @@ export function drawTemplate(context) {
   context.globalAlpha = 1;
 }
 
-// images: [{ href, x, y, width, height, after }], where 'after' is how many lines were drawn before it was added
+// Separate a page's items into images and lines, as pageToSvg and pageToBinary need them.
+// 'after' is how many lines were drawn before an image was added.
+export function splitItems(items) {
+  const images = [], lines = [];
+  for (const item of items) {
+    if (item.d) { lines.push(item); } else { images.push({ ...item, after: lines.length }); }
+  }
+  return { images, lines };
+}
+
+// The reverse of splitItems
+export function joinItems({ images, lines }) {
+  const items = [...lines];
+  // Last first, so earlier spots don't shift
+  for (const { after, ...image } of images.toReversed()) { items.splice(after, 0, image); }
+  return items;
+}
+
+// images: [{ href, x, y, width, height, after }]
 // lines:  [{ d, t }, ...] in the order drawn. Pauses (t) are written as one list to save space, with - if unknown.
 export function pageToSvg(images, lines) {
   const pauses = lines.map(({ t }) => t ?? "-").join(" ");
