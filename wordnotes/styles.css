@@ -52,17 +52,22 @@ button:disabled { color: hsl(240, 2%, 45%); }
 .pair { display: flex; }
 .pair button { flex: 1; }
 
-#menu-button {
+#toolbar {
   position: fixed;
   top: calc(0.5em + env(safe-area-inset-top));
   right: calc(0.5em + env(safe-area-inset-right));
+  display: flex;
+  gap: 0.5em;
+}
+
+#menu-button {
   min-width: 44px;
   padding: 0 0.6em;
   font-size: 1.1rem;
   background-color: hsla(240, 3%, 7%, 0.8);
 }
 
-#menu-button.erasing { background-color: #b3261e; }
+#stop-erasing { background-color: #b3261e; }
 
 .popup {
   position: fixed;

@@ -1,6 +1,7 @@
-import { strokeToPath, countSegments, pathToPoints, distanceToPoints, pageToSvg, PAGE_WIDTH, PAGE_HEIGHT, LINE_WIDTH } from "./ink.js";
+import { strokeToPath, countSegments, pathToPoints, distanceToPoints, PAGE_WIDTH, PAGE_HEIGHT, LINE_WIDTH } from "./ink.js";
+import { pageToSvg, svgToPage, drawTemplate, OUTSIDE_COLOR } from "./page.js";
 import { shrinkImage } from "./png.js";
-import { zip } from "./zip.js";
+import { zip, unzip } from "./zip.js";
 import * as store from "./store.js";
 
 // Page layout, in template units (one grid cell is 36)
@@ -18,7 +19,7 @@ const HOLD_AFTER_PEN = 1500;            // And don't treat a resting hand as pre
 const GLIDE_TIME = 500;                 // Larger glides farther. This matches normal iPad scrolling.
 const MAX_SPEED = 10;
 const PULL_TO_ADD = 140;                // Drag this far past the end to add a page
-const ERASER_RADIUS = 8;
+const ERASER_RADIUS = 16;               // On screen, so zooming in erases more precisely
 const HANDLE_RADIUS = 9;
 
 const MAX_BITMAP_PIXELS = 8e6;          // Per page. Zoomed in past this, pages are redrawn from their paths.
@@ -32,9 +33,6 @@ const liveContext = liveCanvas.getContext("2d", { desynchronized: true });
 const menu = element("menu");
 const holdMenu = element("hold-menu");
 const statsPanel = element("stats");
-
-const background = new Image();
-let templateBytes = null;
 
 // Each page is { items, undone, bitmap, inUse }. Items are in the order added:
 //   line:  { d, path, points }, where path and points are made from d when needed
@@ -79,9 +77,6 @@ startup();
 
 async function startup() {
   loadSettings();
-  background.onload = () => { forgetBitmaps(); queueRedraw(); };
-  background.src = "./template.png";
-
   await loadNotebook();
   resize();
   new ResizeObserver(resize).observe(stage);
@@ -103,7 +98,6 @@ async function startup() {
 
   registerServiceWorker();
   isPersisted = await navigator.storage?.persist?.().catch(() => false) ?? false;
-  templateBytes = new Uint8Array(await (await fetch("./template.png")).arrayBuffer());
   showStats();
 }
 
@@ -285,7 +279,7 @@ function queueRedraw() {
 function redraw() {
   redrawQueued = false;
   pageContext.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-  pageContext.fillStyle = "#3a3a3c";
+  pageContext.fillStyle = OUTSIDE_COLOR;
   pageContext.fillRect(0, 0, bounds.width, bounds.height);
 
   const visible = visiblePages();
@@ -374,7 +368,6 @@ function renderBitmap(page, scale) {
   canvas.height = Math.round(PAGE_HEIGHT * scale);
   const context = canvas.getContext("2d", { alpha: false });
   context.setTransform(scale, 0, 0, scale, 0, 0);
-  setPen(context);
   drawContents(context, page);
   page.bitmap = { canvas, context, scale };
 }
@@ -407,9 +400,7 @@ function usePageCoordinates(context, index) {
 }
 
 function drawContents(context, page) {
-  context.fillStyle = "#fff";
-  context.fillRect(0, 0, PAGE_WIDTH, PAGE_HEIGHT);
-  if (background.complete && background.naturalWidth) { context.drawImage(background, 0, 0, PAGE_WIDTH, PAGE_HEIGHT); }
+  drawTemplate(context);
 
   // Images go under all of the writing
   context.imageSmoothingQuality = "high";
@@ -417,6 +408,7 @@ function drawContents(context, page) {
     const bitmap = item.image && decodedImage(item.image);
     if (bitmap) { context.drawImage(bitmap, item.x, item.y, item.width, item.height); }
   }
+  setPen(context);
   for (const item of page.items) {
     if (item.d) { context.stroke(linePath(item)); }
   }
@@ -915,7 +907,7 @@ async function pasteFromClipboard(position) {
 // Put the image in the first open board spot on the page that was pressed, or else the last page
 async function placeImage(blob, position) {
   const image = await shrinkImage(blob);
-  const id = Math.max(0, ...imageBytes.keys()) + 1;
+  const id = nextImageId();
   imageBytes.set(id, image.bytes);
 
   const pressed = position ? pageAt(position) : -1;
@@ -930,15 +922,20 @@ async function placeImage(blob, position) {
   item.y = BOARD.tops.find(isOpen) ?? (pressed >= 0 ? toPage(position, index)[1] : BOARD.tops[1]);
   keepOnPage(item);
 
-  await store.saveImage(id, image.bytes).catch(saveFailed);
   page.items.push(item);
   page.undone = [];
   lastPage = page;
-  savePage(page);
+  store.savePageWithImages(index, forStorage(page), new Map([[id, image.bytes]])).catch(saveFailed);
   select({ page, item });
   if (!visiblePages().includes(index)) { scrollToPage(index); }
   queueRedraw();
   showStats();
+}
+
+function nextImageId() {
+  let highest = 0;
+  for (const id of imageBytes.keys()) { highest = Math.max(highest, id); }
+  return highest + 1;
 }
 
 function keepOnPage(item) {
@@ -1071,12 +1068,22 @@ function connectMenu() {
   command("erase", () => setErasing(!erasing));
   command("add-page", addPage);
   command("go-to-page", goToPage);
+  command("import", () => element("import-file").click());
   command("export-page", exportPage);
   command("export-workbook", exportWorkbook);
   command("reset", resetWorkbook);
   command("predict", () => { usePrediction = !usePrediction; saveSettings(); });
   command("diagnostics", () => { statsPanel.hidden = !statsPanel.hidden; saveSettings(); showStats(); });
   element("page-cancel").addEventListener("click", () => element("page-dialog").close());
+  element("stop-erasing").addEventListener("click", () => {
+    closeMenus();
+    setErasing(false);
+  });
+  element("import-file").addEventListener("change", (event) => {
+    const [file] = event.target.files;
+    event.target.value = "";    // So the same file can be chosen again
+    if (file) { importFile(file); }
+  });
   element("paste").addEventListener("click", () => pasteFromClipboard(null));
   element("hold-paste").addEventListener("click", () => pasteFromClipboard(holdPoint));
 }
@@ -1085,7 +1092,7 @@ function updateMenu() {
   const page = pages[currentPage()];
   element("undo").disabled = !page.items.length;
   element("redo").disabled = !page.undone.length;
-  element("erase").textContent = erasing ? "Write" : "Erase";
+  element("erase").textContent = erasing ? "Stop Erasing" : "Erase";
   element("predict").textContent = `Pen Prediction: ${usePrediction ? "On" : "Off"}`;
   element("diagnostics").textContent = statsPanel.hidden ? "Show Diagnostics" : "Hide Diagnostics";
 }
@@ -1107,9 +1114,7 @@ function showHoldMenu(at) {
 
 function setErasing(value) {
   erasing = value;
-  const button = element("menu-button");
-  button.classList.toggle("erasing", erasing);
-  button.textContent = erasing ? "Erasing \u22EF" : "\u22EF";
+  element("stop-erasing").hidden = !erasing;
 }
 
 function removeItem(page, index) {
@@ -1176,50 +1181,124 @@ async function resetWorkbook() {
   const count = pages.length === 1 ? "the only page" : `all ${pages.length} pages`;
   if (!confirm(`Erase ${count}? This can't be undone.\n\nUse Export Workbook first if you want to keep a copy.`)) { return; }
   try {
-    await store.reset();
+    await store.replaceAll([[]], new Map());
   } catch (error) {
     alert(`Nothing was erased: ${error.message}`);
     return;
   }
+  measured = newMeasurements();
+  showNotebook([newPage()], new Map());
+}
+
+// Replace what's on screen. The caller has already saved it.
+function showNotebook(newPages, newImages) {
   stopMotion();
   forgetBitmaps();
   selected = null;
   lastPage = null;
-  pages = [newPage()];
+  pages = newPages;
   imageBytes.clear();
+  newImages.forEach((bytes, id) => imageBytes.set(id, bytes));
+  imageBitmaps.forEach((bitmap) => bitmap?.close());
   imageBitmaps.clear();
-  measured = newMeasurements();
   view = { x: 0, y: 0, scale: fitScale() };
+  view.y = viewYForPage(pages.length - 1);
   clampView();
   saveView();
   queueRedraw();
   showStats();
 }
 
+// ---- Import ----
+
+async function importFile(file) {
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const isZip = bytes[0] === 0x50 && bytes[1] === 0x4B;    // "PK"
+    if (isZip) {
+      await importWorkbook(file.name, bytes);
+    } else {
+      await importPage(bytes);
+    }
+  } catch (error) {
+    console.error(error);
+    alert(`Couldn't import ${file.name}: ${error.message}.\n\nYour workbook hasn't changed.`);
+  }
+}
+
+async function importPage(bytes) {
+  const images = new Map();
+  const items = readPage(bytes, images, nextImageId(), fromDataUrl);
+  const page = newPage(items);
+  await store.savePageWithImages(pages.length, forStorage(page), images);
+
+  images.forEach((data, id) => imageBytes.set(id, data));
+  pages.push(page);
+  select(null);
+  scrollToPage(pages.length - 1);
+  showStats();
+}
+
+async function importWorkbook(name, bytes) {
+  const files = await unzip(bytes);
+  // The pages may be inside a folder, if the export was unpacked and zipped again
+  const found = [...files.keys()].map((path) => /^(?!__MACOSX)(.*\/)?page-(\d+)\.svg$/.exec(path)).filter(Boolean);
+  found.sort((a, b) => a[2] - b[2]);
+  if (!found.length) { throw new Error("there are no Wordnotes pages in it"); }
+  if (found.some((match, i) => Number(match[2]) !== i + 1)) { throw new Error("some of its pages are missing"); }
+
+  const images = new Map();
+  const newPages = found.map(([path, folder = ""]) => newPage(
+    readPage(files.get(path), images, images.size + 1, (href) => href.startsWith("data:") ? fromDataUrl(href) : files.get(folder + href))));
+
+  const count = (n) => n === 1 ? "1 page" : `${n} pages`;
+  const question = `Replace your whole workbook (${count(pages.length)}) with ${name} (${count(newPages.length)})?`;
+  if (!confirm(`${question}\n\nThis can't be undone. Use Export Workbook first if you want to keep what you have now.`)) { return; }
+
+  await store.replaceAll(newPages.map(forStorage), images);
+  showNotebook(newPages, images);
+}
+
+// Turn an exported SVG into page items, adding its images to 'images' with ids from 'nextId' up
+function readPage(bytes, images, nextId, findImage) {
+  const page = svgToPage(new TextDecoder().decode(bytes));
+  const items = page.images.map(({ href, x, y, width, height }) => {
+    const data = findImage(href);
+    if (data?.[0] !== 0x89 || data[1] !== 0x50) { throw new Error("an image in it is missing or damaged"); }    // PNG files start this way
+    images.set(nextId, data);
+    return { image: nextId++, x, y, width, height };
+  });
+  return [...items, ...page.lines.map(newLine)];
+}
+
+function fromDataUrl(url) {
+  const [type, data] = url.split(",");
+  return type === "data:image/png;base64" ? Uint8Array.from(atob(data), (c) => c.charCodeAt(0)) : null;
+}
+
 // ---- Export ----
 
-function toSvg(page, templateHref, imageHref) {
+function toSvg(page, imageHref) {
   const images = page.items.filter((item) => item.image).map((item) => ({ ...item, href: imageHref(item.image) }));
-  return pageToSvg(templateHref, images, page.items.filter((item) => item.d).map((item) => item.d));
+  return pageToSvg(images, page.items.filter((item) => item.d).map((item) => item.d));
 }
 
 // One file that contains its own images, so it still works after being moved
 function exportPage() {
   const index = currentPage();
-  const svg = toSvg(pages[index], toDataUrl(templateBytes), (id) => toDataUrl(imageBytes.get(id)));
+  const svg = toSvg(pages[index], (id) => toDataUrl(imageBytes.get(id)));
   share(new File([svg], `wordnotes-page-${pageNumber(index)}.svg`, { type: "image/svg+xml" }));
 }
 
-// A ZIP of small SVGs that share one template, with each board in its own file
+// A ZIP of small SVGs, with each board in its own file
 function exportWorkbook() {
   const encoder = new TextEncoder();
   const used = new Set(pages.flatMap((page) => page.items.map((item) => item.image)));
   const files = [
-    { name: "template.png", bytes: templateBytes },
     ...[...imageBytes].filter(([id]) => used.has(id)).map(([id, bytes]) => ({ name: `images/${id}.png`, bytes })),
     ...pages.map((page, i) => ({
       name: `page-${pageNumber(i)}.svg`,
-      bytes: encoder.encode(toSvg(page, "template.png", (id) => `images/${id}.png`)),
+      bytes: encoder.encode(toSvg(page, (id) => `images/${id}.png`)),
     })),
   ];
   const now = new Date();
@@ -1301,7 +1380,7 @@ function showStats() {
     ["Curve fit, slow 5%", ms(percentile(measured.fits, 0.95))],
     ["Page", `${index + 1} of ${pages.length}`],
     ["Lines / curves", `${lines.length} / ${segments}`],
-    ["Page writing", kb(toSvg(page, "template.png", (id) => `images/${id}.png`).length)],
+    ["Page writing", kb(toSvg(page, (id) => `images/${id}.png`).length)],
     ["Page images", kb(images)],
     ["Whole notebook", mb(notebookSize())],
     ["Drawing memory, estimated", mb(drawingMemory())],

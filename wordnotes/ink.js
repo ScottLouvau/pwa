@@ -61,20 +61,6 @@ export function distanceToPoints(point, points) {
   return nearest;
 }
 
-// images: [{ href, x, y, width, height }]; paths: ['M...', ...] in the order drawn
-export function pageToSvg(backgroundHref, images, paths) {
-  const image = (href, x, y, width, height) => `<image href="${href}" x="${x}" y="${y}" width="${width}" height="${height}"/>`;
-  return [
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${PAGE_WIDTH} ${PAGE_HEIGHT}">`,
-    image(backgroundHref, 0, 0, PAGE_WIDTH, PAGE_HEIGHT),
-    ...images.map((i) => image(i.href, i.x, i.y, i.width, i.height)),
-    `<g fill="none" stroke="#000" stroke-width="${LINE_WIDTH}" stroke-linecap="round" stroke-linejoin="round">`,
-    ...paths.map((d) => `<path d="${d}"/>`),
-    `</g>`,
-    `</svg>`,
-  ].join("\n");
-}
-
 // Remove near-duplicate samples, then lightly average neighbors to hide sensor jitter.
 function clean(samples) {
   const kept = [samples[0]];

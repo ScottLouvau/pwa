@@ -4,4 +4,4 @@ DEST=../publish/wordnotes
 
 rm -rf "$DEST"
 mkdir "$DEST" || exit 1
-cp -r index.html styles.css *.js app.webmanifest template.png pwa "$DEST"
+cp -r index.html styles.css *.js app.webmanifest pwa "$DEST"

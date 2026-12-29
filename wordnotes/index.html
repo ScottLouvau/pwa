@@ -20,7 +20,10 @@
     <canvas id="live"></canvas>
   </main>
 
-  <button id="menu-button" aria-label="Menu" aria-haspopup="true">&#8943;</button>
+  <div id="toolbar">
+    <button id="stop-erasing" hidden>Erasing</button>
+    <button id="menu-button" aria-label="Menu" aria-haspopup="true">&#8943;</button>
+  </div>
   <div id="menu" class="popup" hidden>
     <div class="pair">
       <button id="undo">Undo</button>
@@ -32,6 +35,7 @@
     <button id="add-page">Add Page</button>
     <button id="go-to-page">Go To Page&hellip;</button>
     <hr>
+    <button id="import">Import&hellip;</button>
     <button id="export-page">Export Page</button>
     <button id="export-workbook">Export Workbook</button>
     <hr>
@@ -56,6 +60,7 @@
     </form>
   </dialog>
 
+  <input id="import-file" type="file" accept=".svg,.zip,image/svg+xml,application/zip" hidden>
   <dl id="stats" hidden></dl>
   <div id="message" role="status" hidden></div>
 </body>

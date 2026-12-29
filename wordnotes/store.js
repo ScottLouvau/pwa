@@ -24,24 +24,30 @@ export async function load() {
   return { pages, images: new Map(ids.map((id, i) => [id, bytes[i]])) };
 }
 
+// Add or replace a page along with images it needs: all of it is saved, or none
+export function savePageWithImages(index, items, newImages) {
+  return write((pages, images) => {
+    newImages.forEach((bytes, id) => images.put(bytes, id));
+    pages.put(items, index);
+  });
+}
+
+// Swap in a whole new notebook. If anything fails, the old one is left as it was.
+export function replaceAll(newPages, newImages) {
+  return write((pages, images) => {
+    pages.clear();
+    images.clear();
+    newPages.forEach((items, index) => pages.put(items, index));
+    newImages.forEach((bytes, id) => images.put(bytes, id));
+  });
+}
+
 export function savePage(index, items) {
   return write((pages) => pages.put(items, index));
 }
 
-export function saveImage(id, bytes) {
-  return write((pages, images) => images.put(bytes, id));
-}
-
 export function deleteImages(ids) {
   return write((pages, images) => ids.forEach((id) => images.delete(id)));
-}
-
-export function reset() {
-  return write((pages, images) => {
-    pages.clear();
-    images.clear();
-    pages.put([], 0);
-  });
 }
 
 function write(action) {
