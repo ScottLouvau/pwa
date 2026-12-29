@@ -19,6 +19,7 @@ const PAN_THRESHOLD = 8;                // A finger must move this far before it
 const HOLD_TIME = 500;                  // Press and hold for the Paste menu
 const PALM_DELAY = 400;                 // Ignore new touches for this long after the pen lifts
 const HOLD_AFTER_PEN = 1500;            // And don't treat a resting hand as press and hold
+const MAX_PAUSE = 255;                  // Tenths of a second. Longer pauses between lines are saved as this.
 const GLIDE_TIME = 500;                 // Larger glides farther. This matches normal iPad scrolling.
 const MAX_SPEED = 10;
 const SHORT_SWIPE = 40;                 // Swipes shorter than this only stop the page. They never start a glide.
@@ -43,7 +44,8 @@ const holdMenu = element("hold-menu");
 const statsPanel = element("stats");
 
 // Each page is { items, undone, bitmap, inUse }. Items are in the order added:
-//   line:  { d, path, points }, where path and points are made from d when needed
+//   line:  { d, t, path, points }, where path and points are made from d when needed.
+//          t is the pause before the line, in tenths of a second. It's undefined if unknown.
 //   image: { image, x, y, width, height }
 // 'undone' holds { item, index } so that redo puts things back exactly where they were.
 let pages = [];
@@ -56,7 +58,7 @@ let pull = 0;                           // How far the finger has dragged past t
 let bounds = { left: 0, top: 0, width: 0, height: 0 };
 let pixelRatio = 1;
 
-let stroke = null;                      // { pointerId, page, points, predicted, drawn, newestAt, startedAt }
+let stroke = null;                      // { pointerId, page, points, predicted, drawn, newestAt, startedAt, pause }
 let eraser = null;                      // { pointerId, at, changed }
 let lasso = null;                       // { pointerId, moving, at, points }, with points measured from the first page's corner
 let ignoredPen = null;                  // A pen that landed outside the pages
@@ -116,7 +118,7 @@ async function loadNotebook() {
   try {
     await store.open();
     const saved = await store.load();
-    pages = saved.pages.map((items) => newPage(items.map((item) => item.d ? newLine(item.d) : item)));
+    pages = saved.pages.map((items) => newPage(items.map((item) => item.d ? newLine(item.d, item.t) : item)));
     for (const [id, bytes] of saved.images) { imageBytes.set(id, bytes); }
 
     // Remove images that were undone or deleted before the app last closed
@@ -139,7 +141,7 @@ async function loadNotebook() {
 // The first version of the app kept its one page here
 function takePenTestLines() {
   try {
-    return JSON.parse(localStorage.getItem("wordnotes-pen-test") ?? "[]").map(newLine);
+    return JSON.parse(localStorage.getItem("wordnotes-pen-test") ?? "[]").map((d) => newLine(d));
   } catch {
     return [];
   }
@@ -149,8 +151,8 @@ function newPage(items = []) {
   return { items, undone: [], bitmap: null, inUse: false };
 }
 
-function newLine(d) {
-  return { d, path: null, points: null };
+function newLine(d, t) {
+  return { d, t, path: null, points: null };
 }
 
 function linePath(line) {
@@ -158,7 +160,10 @@ function linePath(line) {
 }
 
 function forStorage(page) {
-  return page.items.map((item) => item.d ? { d: item.d } : { ...item });
+  return page.items.map((item) => {
+    if (!item.d) { return { ...item }; }
+    return item.t === undefined ? { d: item.d } : { d: item.d, t: item.t };
+  });
 }
 
 function savePage(page) {
@@ -562,13 +567,18 @@ function penDown(event) {
   }
   stroke = {
     pointerId: event.pointerId, page: pages[index], points: [toPage(event, index)], predicted: [],
-    drawn: null, newestAt: event.timeStamp, startedAt: performance.now(),
+    drawn: null, newestAt: event.timeStamp, startedAt: performance.now(), pause: pauseSincePen(),
   };
   drawLive();
   drewThisFrame = false;
   drawPending = false;
   cancelAnimationFrame(frameRequest);
   frameRequest = requestAnimationFrame(onFrame);
+}
+
+// Tenths of a second since the pen last lifted
+function pauseSincePen() {
+  return Math.min(MAX_PAUSE, Math.round((performance.now() - penLiftedAt) / 100));
 }
 
 function penMove(event) {
@@ -611,7 +621,7 @@ function endStroke() {
   const startedAt = performance.now();
   const { page } = stroke;
   const index = pages.indexOf(page);
-  const line = newLine(strokeToPath(stroke.points));
+  const line = newLine(strokeToPath(stroke.points), stroke.pause);
   record(measured.fits, performance.now() - startedAt);
   measured.penTime += startedAt - stroke.startedAt;
 
@@ -775,7 +785,7 @@ function dropLines() {
   queueRedraw();
   if (!dx && !dy) { return; }
 
-  for (const line of lines) { Object.assign(line, newLine(movePath(line.d, dx, dy))); }
+  for (const line of lines) { Object.assign(line, newLine(movePath(line.d, dx, dy), line.t)); }
   selected.outline = moveOutline(outline, dx, dy);
   lastPage = page;
   savePage(page);
@@ -1489,13 +1499,17 @@ async function importWorkbook(name, bytes) {
 // Turn an exported SVG into page items, adding its images to 'images' with ids from 'nextId' up
 function readPage(bytes, images, nextId, findImage) {
   const page = svgToPage(new TextDecoder().decode(bytes));
-  const items = page.images.map(({ href, x, y, width, height }) => {
+  const boards = page.images.map(({ href, x, y, width, height }) => {
     const data = findImage(href);
     if (!imageType(data)) { throw new Error("an image in it is missing or damaged"); }
     images.set(nextId, data);
     return { image: nextId++, x, y, width, height };
   });
-  return [...items, ...page.lines.map(newLine)];
+
+  // Put images back between the lines they were added between. Last first, so earlier spots don't shift.
+  const items = page.lines.map(({ d, t }) => newLine(d, t));
+  for (let i = boards.length - 1; i >= 0; i--) { items.splice(page.images[i].after, 0, boards[i]); }
+  return items;
 }
 
 function fromDataUrl(url) {
@@ -1506,8 +1520,11 @@ function fromDataUrl(url) {
 // ---- Export ----
 
 function toSvg(page, imageHref) {
-  const images = page.items.filter((item) => item.image).map((item) => ({ ...item, href: imageHref(item.image) }));
-  return pageToSvg(images, page.items.filter((item) => item.d).map((item) => item.d));
+  const images = [], lines = [];
+  for (const item of page.items) {
+    if (item.d) { lines.push(item); } else { images.push({ ...item, href: imageHref(item.image), after: lines.length }); }
+  }
+  return pageToSvg(images, lines);
 }
 
 // One file that contains its own images, so it still works after being moved

@@ -32,8 +32,10 @@ export function drawTemplate(context) {
   context.globalAlpha = 1;
 }
 
-// images: [{ href, x, y, width, height }]; lines: ['M...', ...] in the order drawn
+// images: [{ href, x, y, width, height, after }], where 'after' is how many lines were drawn before it was added
+// lines:  [{ d, t }, ...] in the order drawn. Pauses (t) are written as one list to save space, with - if unknown.
 export function pageToSvg(images, lines) {
+  const pauses = lines.map(({ t }) => t ?? "-").join(" ");
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${PAGE_WIDTH} ${PAGE_HEIGHT}" style="background:${OUTSIDE_COLOR}">`,
     // Far larger than the page, to color the space around it in viewers that ignore the style above
@@ -41,31 +43,38 @@ export function pageToSvg(images, lines) {
     `<path fill="#fff" d="M0 0h${PAGE_WIDTH}v${PAGE_HEIGHT}H0z"/>`,
     ...TEMPLATE_PATHS.map(({ color, opacity, d }) =>
       `<path stroke="${color}" stroke-opacity="${opacity}" stroke-width="${TEMPLATE_LINE_WIDTH}" fill="none" d="${d}"/>`),
-    ...images.map((i) => `<image href="${i.href}" x="${i.x}" y="${i.y}" width="${i.width}" height="${i.height}"/>`),
-    `<g fill="none" stroke="#000" stroke-width="${LINE_WIDTH}" stroke-linecap="round" stroke-linejoin="round">`,
-    ...lines.map((d) => `<path d="${d}"/>`),
+    ...images.map((i) => `<image href="${i.href}" x="${i.x}" y="${i.y}" width="${i.width}" height="${i.height}" data-after="${i.after}"/>`),
+    `<g fill="none" stroke="#000" stroke-width="${LINE_WIDTH}" stroke-linecap="round" stroke-linejoin="round"${/\d/.test(pauses) ? ` data-pauses="${pauses}"` : ""}>`,
+    ...lines.map(({ d }) => `<path d="${d}"/>`),
     `</g>`,
     `</svg>`,
   ].join("\n");
 }
 
-// The reverse of pageToSvg. Also reads exports from v2, which had the template as an image.
+// The reverse of pageToSvg. Also reads exports from before v8, which had no pauses or image order,
+// and from v2, which had the template as an image.
 export function svgToPage(text) {
   const svg = new DOMParser().parseFromString(text, "image/svg+xml").documentElement;
-  const isPage = svg.localName === "svg"
+  const writing = svg.localName === "svg"
     && svg.getAttribute("viewBox") === `0 0 ${PAGE_WIDTH} ${PAGE_HEIGHT}`
     && svg.querySelector("g[stroke-linecap=round]");
-  if (!isPage) { throw new Error("it isn't a page exported from Wordnotes"); }
+  if (!writing) { throw new Error("it isn't a page exported from Wordnotes"); }
 
-  const lines = [...svg.querySelectorAll("g > path")].map((path) => path.getAttribute("d"));
-  if (!lines.every((d) => /^M[-\d. ]+(c[-\d. ]+|h\.1)$/.test(d))) { throw new Error("some of its writing is damaged"); }
+  const paths = [...svg.querySelectorAll("g > path")].map((path) => path.getAttribute("d"));
+  if (!paths.every((d) => /^M[-\d. ]+(c[-\d. ]+|h\.1)$/.test(d))) { throw new Error("some of its writing is damaged"); }
+
+  // If lines were added or removed by hand, there's no telling which pause is whose
+  const pauses = writing.getAttribute("data-pauses")?.split(" ") ?? [];
+  const toPause = (text) => pauses.length === paths.length && /^\d+$/.test(text) && text <= 255 ? Number(text) : undefined;
+  const lines = paths.map((d, i) => ({ d, t: toPause(pauses[i]) }));
 
   const images = [];
   for (const image of svg.querySelectorAll("image")) {
     const [x, y, width, height] = ["x", "y", "width", "height"].map((name) => Number(image.getAttribute(name)));
     if (width === PAGE_WIDTH && height === PAGE_HEIGHT) { continue; }    // The v2 template
     if (![x, y].every(Number.isFinite) || !(width > 0) || !(height > 0)) { throw new Error("an image in it is damaged"); }
-    images.push({ href: image.getAttribute("href") ?? "", x, y, width, height });
+    const after = Math.min(lines.length, parseInt(image.getAttribute("data-after")) || 0);
+    images.push({ href: image.getAttribute("href") ?? "", x, y, width, height, after });
   }
   return { images, lines };
 }
