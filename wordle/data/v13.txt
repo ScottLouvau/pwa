@@ -1,68 +1,70 @@
 8215  (*, 2315)         -> clint
     1733  (> ....., 435)    -> soare
-        29    (> S.A.E, 7)      -> dumpy  [5, 1]
-        41    (> s...., 10)     -> hokum  [8, 1]
-        50    (> .oar., 12)     -> armor  [5, 3]
-        62    (> .O.re, 14)     -> mawky  [5, 2, 0, 0, 1]
+        29    (> S.A.E, 7)      -> dumpy shave  [5, 1]
+        41    (> s...., 10)     -> hokum fussy  [8, 1]
+        50    (> .oar., 12)     -> armor favor  [5, 3]
+        62    (> .O.re, 14)     -> mawky rover  [5, 2, 0, 0, 1]
             24    (> ....., 5)      -> rover  [4]
-        33    (> .o.rE, 8)      -> paved  [6, 1]
-        55    (> .o.r., 13)     -> frump  [7, 3]
-        69.3  (> .O..., 16)     -> goody  [5, 2, 2]
-        39    (> ..ArE, 9)      -> gived  [3, 3]
-        112   (> ..are, 25)     -> gybed
-            36    (> ...E., 7)      -> perms  [5, 1]
-        35    (> ...rE, 9)      -> merge  [8]
-        98.5  (> ...re, 23)     -> dumpy  [16, 0, 1, 1]
-        62    (> ..a.., 15)     -> midgy  [11, 2]
-        62    (> ....., 15)     -> dumpy  [8, 3]
-        12    (> ....e, 4)      -> embed  [4]
-        12    (> s...e, 3)      -> bused  [3]
-    710   (> .l..., 189)    -> salle
-        48 (> .al.., 12)     -> royal  [9, 1]
-        37 (> ..LL., 9)      -> defog  [7, 1]
-        86 (> ..l.e, 21)     -> bever  [17, 2]
+        33    (> .o.rE, 8)      -> paved broke  [6, 1]
+        55    (> .o.r., 13)     -> frump brood  [7, 3]
+        69.3  (> .O..., 16)     -> goody bobby  [5, 2, 2]
+        39    (> ..ArE, 9)      -> gived brake  [3, 3]
+        112   (> ..are, 25)     -> gybed wager
+            36    (> ...E., 7)      -> perms waver  [5, 1]
+        35    (> ...rE, 9)      -> merge purge  [8]
+        98.5  (> ...re, 23)     -> dumpy defer  [16, 0, 1, 1]
+        62    (> ..a.., 15)     -> midgy mamma  [11, 2]
+        62    (> ....., 15)     -> dumpy buggy  [8, 3]
+        12    (> ....e, 4)      -> embed geeky  [4]
+        12    (> s...e, 3)      -> bused pesky  [3]
+    710   (> .l..., 189)    -> salle growl
+        48 (> .al.., 12)     -> royal awful  [9, 1]
+        37 (> ..LL., 9)      -> defog bully  [7, 1]
+        86 (> ..l.e, 21)     -> bever dowel  [17, 2]
     312   (> ..i.., 86)     -> soare
-        42.3  (> ...re, 10)     -> rived  [7, 0, 1]
-        41    (> ....., 10)     -> fudgy  [8, 1]
-    125   (> ..i.t, 35)     -> soare
-        37.3  (> ....., 9)      -> width  [5, 0, 1]
+        42.3  (> ...re, 10)     -> rived fixer  [7, 0, 1]
+        41    (> ....., 10)     -> fudgy hippy  [8, 1]
+    125   (> ..i.t, 35)     -> soare birth
+        37.3  (> ....., 9)      -> width bitty  [5, 0, 1]
     708   (> ....t, 185)    -> soare
-        21    (> s.a.E, 5)      -> pshaw  [3, 1]
+        21    (> s.a.E, 5)      -> pshaw baste  [3, 1]
     2222  (*, 2314)         -> soare
-    47    (> CL..., 15)     -> pause  [11, 2]
-    68    (> cl..., 21)     -> leads  [11, 5]
-    34    (> c.i.t, 11)     -> hoped  [9, 1]
-    27    (> C.i.., 9)      -> curio  [6, 1]
-    30    (> c.I.., 10)     -> pukey  [10]
-    49    (> c.i.., 16)     -> miser  [14, 1]
-    76    (> c..n., 23)     -> beach  [12, 4, 1]
-    80.2  (> c...t, 24)     -> harem  [13, 2, 1, 1]
+    47    (> CL..., 15)     -> pause clock  [11, 2]
+    68    (> cl..., 21)     -> leads focal  [11, 5]
+    34    (> c.i.t, 11)     -> hoped witch  [9, 1]
+    27    (> C.i.., 9)      -> curio cigar  [6, 1]
+    36    (> C.I.., 11)     -> soare cried
+    30    (> c.I.., 10)     -> pukey juice  [10]
+    49    (> c.i.., 16)     -> miser bicep  [14, 1]
+    76    (> c..n., 23)     -> beach munch  [12, 4, 1]
+    80.2  (> c...t, 24)     -> harem dutch  [13, 2, 1, 1]
     30    (> .lin., 10)     -> annoy  [10]
     23    (> .li.t, 8)      -> tilde  [7]
-    74.5  (> .lI.., 22)     -> wager  [11, 2, 1, 1]
-    193   (> .li.., 54)     -> ailed
-        33    (> .IL.., 8)      -> fowls  [6, 1]
-    50    (> .L.N., 16)     -> beaks  [12, 2]
-    103   (> .l.n., 31)     -> morae
-    43    (> .L..T, 14)     -> ables  [12, 1]
-    46    (> .l..T, 15)     -> spade  [13, 1]
-    125   (> .l..t, 38)     -> taste
-    24    (> ..INT, 8)      -> tarps  [8]
+    74.5  (> .lI.., 22)     -> wager skill  [11, 2, 1, 1]
+    193   (> .li.., 54)     -> ailed broil
+        33    (> .IL.., 8)      -> fowls hilly  [6, 1]
+    50    (> .L.N., 16)     -> beaks flunk  [12, 2]
+    103   (> .l.n., 31)     -> morae navel
+    43    (> .L..T, 14)     -> ables float  [12, 1]
+    25    (> .L..t, 8)      -> soare elate
+    46    (> .l..T, 15)     -> spade vault  [13, 1]
+    125   (> .l..t, 38)     -> taste motel
+    24    (> ..INT, 8)      -> tarps faint  [8]
     17    (> ..INt, 6)      -> thing  [5]
     17    (> ..inT, 6)      -> inept  [5]
-    113   (> ..IN., 32)     -> greys  [7, 6, 3, 1]
-    165   (> ..in., 48)     -> rides
-        20    (> .I..., 5)      -> korma  [5]
-    54    (> ..I.T, 17)     -> wersh  [14, 0, 1]
-    64    (> ..I.t, 20)     -> phare  [14, 0, 2]
-    98    (> ..i.T, 29)     -> armed
-        32    (> ....., 8)      -> gowfs  [8]
-    211   (> ..I.., 61)     -> drape
-    61    (> ...NT, 18)     -> shrug
-        21    (> ...u., 5)      -> advew  [3, 1]
-    39    (> ...Nt, 13)     -> tokay  [13]
-    176   (> ...N., 50)     -> drape
-        25    (> d...., 6)      -> wombs  [4, 1]
+    113   (> ..IN., 32)     -> greys swine  [7, 6, 3, 1]
+    165   (> ..in., 48)     -> rides ninja
+        20    (> .I..., 5)      -> korma ninja  [5]
+    54    (> ..I.T, 17)     -> wersh moist  [14, 0, 1]
+    64    (> ..I.t, 20)     -> phare suite  [14, 0, 2]
+    98    (> ..i.T, 29)     -> armed befit
+        32    (> ....., 8)      -> gowfs tight  [8]
+    211   (> ..I.., 61)     -> drape whisk
+    61    (> ...NT, 18)     -> shrug meant
+        21    (> ...u., 5)      -> advew taunt  [3, 1]
+    39    (> ...Nt, 13)     -> tokay stung  [13]
+    176   (> ...N., 50)     -> drape funny
+        25    (> d...., 6)      -> wombs hound  [4, 1]
     18    (filet, 6)        -> *
     18.8  (cabin, 6)        -> *
     16.4  (built, 5)        -> *
