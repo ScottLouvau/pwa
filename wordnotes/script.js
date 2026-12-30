@@ -1607,7 +1607,7 @@ function toSvg(page, imageHref) {
 function exportPage() {
   const index = currentPage();
   const svg = toSvg(pages[index], (id) => toDataUrl(imageBytes.get(id)));
-  saveFile(new File([svg], `WordNotes-page-${pageNumber(index)}.svg`, { type: "image/svg+xml" }));
+  saveFile(new File([svg], `WordNotes-${fileDate(new Date())}-page${pageNumber(index)}.svg`, { type: "image/svg+xml" }));
 }
 
 // A ZIP with a file for each page, in the binary format or as an SVG, and one for each board

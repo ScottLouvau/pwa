@@ -14,6 +14,31 @@ const HOOK_TURN = 0.5;        // A hook turns by more than 60 degrees (this is t
 const HOOK_REACH = 0.9;       // and stays this close to the rest of the line, so it's mostly hidden by it.
 const MAX_BACK_REACH = 1.6;   // One that doubles back (turns by more than 120 degrees) may reach this far,
 const BACK_REACH_PART = 0.08; // but only this part of the line's length, to keep the short side of a checkmark
+
+const STUB_SEARCH = 6;        // Look this far from each end for a sharp turn, with only a stub after it
+const STUB_TURN = 60;         // Degrees
+const FOLD_TURN = 105;        // A stub that turns more than this folds back,
+const MAX_FOLD = 2.6;         // and may be this long,
+const FOLD_PART = 0.22;       // and this part of the line's length if it stays within FOLD_REACH of the rest.
+const FOLD_REACH = 1.5;       // That keeps the short side of a checkmark and the tail of a small 'a'.
+const MAX_STUB = 1.3;         // One that sticks out square may only be this long, to keep the edges of a bracket,
+const MAX_HIDDEN_STUB = 2;    // or this long if it stays within STUB_REACH
+const STUB_REACH = 1.2;
+const STUB_PART = 0.1;
+
+const MIN_LOOP = 9;           // Only close loops with at least this much line,
+const MIN_LOOP_TURN = 250;    // that turn between this many degrees
+const MAX_LOOP_TURN = 520;    // and this many,
+const MIN_LOOP_AREA = 0.045;  // and enclose this part of their length squared. A circle is 0.08.
+const MAX_LOOP_GAP = 2.4;     // The ends must come this close,
+const LOOP_GAP_PART = 0.15;   // and within this part of the length,
+const MAX_LOOP_TAIL = 4.5;    // after cutting at most this much from each,
+const LOOP_TAIL_PART = 0.13;  // and at most this part of the length
+const LOOP_TAIL_COST = 0.12;  // Cutting 1 more has to bring the ends at least this much closer
+const LOOP_TAIL_REACH = 2.2;  // What's cut must stay this close to the loop,
+const LOOP_REACH_PART = 0.05; // and within this part of the length, so 6, 9, and e keep their tails
+const LOOP_JOIN_SPAN = 5;     // Bend this much of each end to make them meet
+
 const PRECISION = 10;         // Path coordinates are rounded to 1/PRECISION
 
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
@@ -111,7 +136,7 @@ export function isInside([x, y], loop) {
   return turns !== 0;
 }
 
-// Remove near-duplicate samples and hooks, then lightly average neighbors to hide sensor jitter.
+// Remove near-duplicate samples and hooks, lightly average neighbors to hide sensor jitter, and then tidy the ends.
 function clean(samples) {
   let kept = [samples[0]];
   for (const p of samples) {
@@ -119,11 +144,13 @@ function clean(samples) {
   }
   kept = trimHook(trimHook(kept).reverse()).reverse();
 
-  return kept.map((p, i) => {
+  kept = kept.map((p, i) => {
     if (i === 0 || i === kept.length - 1) { return p; }
     const a = kept[i - 1], b = kept[i + 1];
     return [(a[0] + 2 * p[0] + b[0]) / 4, (a[1] + 2 * p[1] + b[1]) / 4];
   });
+  if (kept.length < 4) { return kept; }
+  return closeLoop(trimStub(trimStub(kept).reverse()).reverse());
 }
 
 // Remove the small hook the pen makes at the end of a line as it lifts (or lands, if 'points' is reversed).
@@ -136,18 +163,153 @@ function trimHook(points) {
   const backReach = Math.max(HOOK_REACH, Math.min(MAX_BACK_REACH, total * BACK_REACH_PART));
   const last = points.length - 1;
 
-  // Cut at the farthest turn that leaves only a hook after it, because a hook can have several turns
-  let end = last, length = 0;
+  // Cut at the farthest turn that leaves only a hook after it, because a hook can have several turns.
+  // Every point around a turn sees it, so use the sharpest of them. The first one is short of the line's real end.
+  let end = last, length = 0, sharpest = HOOK_TURN;
   for (let i = last - 1; i > 0; i--) {
     length += distance(points[i], points[i + 1]);
     if (length > allowed) { break; }
     const straightness = -dot(direction(points, i, 0), direction(points, i, last));
-    if (straightness >= HOOK_TURN) { continue; }
+    if (straightness >= HOOK_TURN) { sharpest = HOOK_TURN; }
+    if (straightness >= sharpest) { continue; }
     const reach = straightness < -HOOK_TURN ? backReach : HOOK_REACH;
-    const rest = points.slice(0, i + 1);
-    if (points.slice(i + 1).every((p) => distanceToPoints(p, rest) <= reach)) { end = i; }
+    // Only the line leading to it counts. In a 0, the end is also close to the start, but it isn't a hook.
+    let near = i;
+    for (let span = 0; near > 0 && span < 2 * MAX_HOOK; near--) { span += distance(points[near], points[near - 1]); }
+    const rest = points.slice(near, i + 1);
+    if (points.slice(i + 1).every((p) => distanceToPoints(p, rest) <= reach)) { end = i; sharpest = straightness; }
   }
   return points.slice(0, end + 1);
+}
+
+// Remove a short stub after a sharp turn at the start of a line, which trimHook leaves when it sticks out.
+// Turns in a letter, like the one before the bar of a G, are farther from the end.
+function trimStub(points) {
+  const lengths = lengthsAlong(points);
+  const total = lengths[lengths.length - 1];
+  const turn = findEndTurn(points, lengths);
+  if (!turn) { return points; }
+
+  const rest = points.filter((_, i) => lengths[i] > turn.at);
+  const reach = rest.length > 1 ? distanceToPoints(points[0], rest) : 0;
+  let allowed;
+  if (turn.degrees > FOLD_TURN) {
+    allowed = Math.min(MAX_FOLD, total * (reach <= FOLD_REACH ? FOLD_PART : STUB_PART));
+  } else {
+    allowed = Math.min(reach < STUB_REACH ? MAX_HIDDEN_STUB : MAX_STUB, total * STUB_PART);
+  }
+  return turn.at <= allowed ? [pointAlong(points, lengths, turn.at), ...rest] : points;
+}
+
+// The sharpest turn near the start of a line: { at, degrees }, where at is how far along it is
+function findEndTurn(points, lengths) {
+  const total = lengths[lengths.length - 1];
+  let best = null;
+  if (total < STUB_SEARCH) { return best; }
+  for (let at = 0.4; at <= STUB_SEARCH && at < total - 1.5; at += 0.2) {
+    const corner = pointAlong(points, lengths, at);
+    const before = sub(corner, pointAlong(points, lengths, Math.max(0, at - 1)));
+    const after = sub(pointAlong(points, lengths, at + 1.2), corner);
+    const degrees = angleBetween(before, after);
+    if (degrees > STUB_TURN && (!best || degrees > best.degrees + 10)) {
+      best = { at, degrees };
+    } else if (best && at > best.at + 1.2) {
+      break;
+    }
+  }
+  return best;
+}
+
+// If a line goes around once and its ends nearly meet, like an O, cut off any overlap and join them.
+function closeLoop(points) {
+  const lengths = lengthsAlong(points);
+  const total = lengths[lengths.length - 1];
+  if (total < MIN_LOOP) { return points; }
+  const turned = degreesTurned(points);
+  if (turned < MIN_LOOP_TURN || turned > MAX_LOOP_TURN) { return points; }
+
+  // Find where the ends come closest, without cutting off more than it's worth
+  const allowed = Math.min(MAX_LOOP_TAIL, total * LOOP_TAIL_PART);
+  const maxGap = Math.min(MAX_LOOP_GAP, total * LOOP_GAP_PART);
+  let best = null;
+  for (let i = 0; lengths[i] <= allowed; i++) {
+    for (let j = points.length - 1; j > i && total - lengths[j] <= allowed; j--) {
+      const gap = distance(points[i], points[j]);
+      const cost = gap + LOOP_TAIL_COST * (lengths[i] + total - lengths[j]);
+      if (gap <= maxGap && (!best || cost < best.cost)) { best = { cost, i, j }; }
+    }
+  }
+  if (!best) { return points; }
+
+  const loop = points.slice(best.i, best.j + 1);
+  const tails = [...points.slice(0, best.i), ...points.slice(best.j + 1)];
+  const reach = Math.min(LOOP_TAIL_REACH, total * LOOP_REACH_PART);
+  if (loop.length < 5 || !isRound(loop) || tails.some((p) => distanceToPoints(p, loop) > reach)) { return points; }
+
+  const [first, last] = [loop[0], loop[loop.length - 1]];
+  const middle = [(first[0] + last[0]) / 2, (first[1] + last[1]) / 2];
+  return moveStart(moveStart(loop, middle).reverse(), middle).reverse();
+}
+
+// Whether a loop encloses enough, and its ends carry on into each other, unlike an A or R
+function isRound(loop) {
+  const lengths = lengthsAlong(loop);
+  const total = lengths[lengths.length - 1];
+  let area = 0;
+  let [ax, ay] = loop[loop.length - 1];
+  for (const [bx, by] of loop) { area += (ax * by - bx * ay) / 2; ax = bx; ay = by; }
+  if (Math.abs(area) < MIN_LOOP_AREA * total * total) { return false; }
+
+  const span = Math.min(3, total * 0.15);
+  const leaving = sub(pointAlong(loop, lengths, span), loop[0]);
+  const arriving = sub(loop[loop.length - 1], pointAlong(loop, lengths, total - span));
+  return angleBetween(leaving, arriving) < 130;
+}
+
+// Move the start of a line, and bend what's after it to follow smoothly
+function moveStart(points, to) {
+  const lengths = lengthsAlong(points);
+  const span = Math.min(LOOP_JOIN_SPAN, lengths[lengths.length - 1] / 4);
+  const move = sub(to, points[0]);
+  return points.map((p, i) => {
+    const t = Math.min(1, lengths[i] / span);
+    return along(p, move, (1 - t) ** 2 * (1 + 2 * t));
+  });
+}
+
+// How far around a line goes in total, with left and right turns canceling out
+function degreesTurned(points) {
+  let total = 0, from = points[0], before = null;
+  for (const p of points) {
+    if (distance(p, from) < TANGENT_SPAN) { continue; }
+    const step = sub(p, from), angle = Math.atan2(step[1], step[0]);
+    if (before !== null) {
+      const turn = angle - before;
+      total += turn - 2 * Math.PI * Math.round(turn / (2 * Math.PI));
+    }
+    before = angle;
+    from = p;
+  }
+  return Math.abs(total) * 180 / Math.PI;
+}
+
+function angleBetween(a, b) {
+  const cosine = dot(a, b) / (Math.hypot(...a) * Math.hypot(...b) || 1);
+  return Math.acos(Math.min(1, Math.max(-1, cosine))) * 180 / Math.PI;
+}
+
+// How far along a line each of its points is
+function lengthsAlong(points) {
+  const lengths = [0];
+  for (let i = 1; i < points.length; i++) { lengths.push(lengths[i - 1] + distance(points[i], points[i - 1])); }
+  return lengths;
+}
+
+function pointAlong(points, lengths, at) {
+  const i = lengths.findIndex((length, index) => index > 0 && length >= at);
+  if (i < 0) { return points[points.length - 1]; }
+  const gap = lengths[i] - lengths[i - 1];
+  return along(points[i - 1], sub(points[i], points[i - 1]), gap ? (at - lengths[i - 1]) / gap : 0);
 }
 
 // Unit vector leaving points[from] toward points[to]
