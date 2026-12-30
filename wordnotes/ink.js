@@ -7,6 +7,7 @@ export const LINE_WIDTH = 1.8;
 
 const FIT_TOLERANCE = 0.35;   // Farthest a fitted curve may be from the samples
 const MIN_SPACING = 0.15;     // Drop samples closer together than this
+const TIDY_SPACING = 0.3;     // Look for hooks and loops with points this close together
 const TANGENT_SPAN = 0.8;     // Measure line direction over at least this distance
 const MAX_HOOK = 4;           // Trim at most this much from each end of a line,
 const MAX_HOOK_PART = 0.4;    // and at most this part of its length
@@ -49,8 +50,22 @@ const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 // Convert samples [[x, y], ...] to an SVG path 'd' string.
 export function strokeToPath(samples) {
   const points = clean(samples);
-  if (points.length < 2) { return dotPath(samples[0]); }
+  return points.length < 2 ? dotPath(samples[0]) : fitPath(points);
+}
 
+// A path from strokeToPath without hooks and stubs at its ends, and with its loop closed if it nearly is.
+// This is only for drawing it: what's saved is the line as it was written.
+export function tidyPath(path) {
+  const points = spaceOut(pathToPoints(path));
+  if (points.length < 4) { return path; }
+  let tidy = trimHook(trimHook(points).reverse()).reverse();
+  if (tidy.length >= 4) { tidy = closeLoop(trimStub(trimStub(tidy).reverse()).reverse()); }
+
+  const isSame = tidy.length === points.length && tidy.every((p, i) => distance(p, points[i]) === 0);
+  return isSame || tidy.length < 2 ? path : fitPath(tidy);
+}
+
+function fitPath(points) {
   const last = points.length - 1;
   const segments = [];
   fit(points, 0, last, direction(points, 0, last), direction(points, last, 0), segments);
@@ -136,21 +151,29 @@ export function isInside([x, y], loop) {
   return turns !== 0;
 }
 
-// Remove near-duplicate samples and hooks, lightly average neighbors to hide sensor jitter, and then tidy the ends.
+// Remove near-duplicate samples, then lightly average neighbors to hide sensor jitter.
 function clean(samples) {
-  let kept = [samples[0]];
+  const kept = [samples[0]];
   for (const p of samples) {
     if (distance(p, kept[kept.length - 1]) >= MIN_SPACING) { kept.push(p); }
   }
-  kept = trimHook(trimHook(kept).reverse()).reverse();
 
-  kept = kept.map((p, i) => {
+  return kept.map((p, i) => {
     if (i === 0 || i === kept.length - 1) { return p; }
     const a = kept[i - 1], b = kept[i + 1];
     return [(a[0] + 2 * p[0] + b[0]) / 4, (a[1] + 2 * p[1] + b[1]) / 4];
   });
-  if (kept.length < 4) { return kept; }
-  return closeLoop(trimStub(trimStub(kept).reverse()).reverse());
+}
+
+// Add points along a line until they're close enough together to find the turns in it
+function spaceOut(points) {
+  const spaced = [points[0]];
+  for (let i = 1; i < points.length; i++) {
+    const from = points[i - 1], move = sub(points[i], from);
+    const steps = Math.ceil(Math.hypot(...move) / TIDY_SPACING);
+    for (let step = 1; step <= steps; step++) { spaced.push(along(from, move, step / steps)); }
+  }
+  return spaced;
 }
 
 // Remove the small hook the pen makes at the end of a line as it lifts (or lands, if 'points' is reversed).

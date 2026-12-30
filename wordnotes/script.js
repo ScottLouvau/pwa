@@ -1,5 +1,5 @@
 import {
-  strokeToPath, countSegments, pathToPoints, distanceToPoints, movePath, boundsOf, isInside, PAGE_WIDTH, PAGE_HEIGHT, LINE_WIDTH,
+  strokeToPath, tidyPath, countSegments, pathToPoints, distanceToPoints, movePath, boundsOf, isInside, PAGE_WIDTH, PAGE_HEIGHT, LINE_WIDTH,
 } from "./ink.js";
 import { pageToBinary, binaryToPage } from "./binary.js";
 import { pageToSvg, svgToPage, splitItems, joinItems, drawTemplate, OUTSIDE_COLOR } from "./page.js";
@@ -50,7 +50,8 @@ const holdMenu = element("hold-menu");
 const statsPanel = element("stats");
 
 // Each page is { items, undone, bitmap, inUse, inkSize }, where inkSize is its saved size in bytes without images. Items are in the order added:
-//   line:  { d, t, path, points }, where path and points are made from d when needed.
+//   line:  { d, t, tidy, path, points }, where d is the line as it was written, and only d and t are saved.
+//          tidy is d as Stroke Tidy shows it. path and points are for whichever is shown. All three are made when needed.
 //          t is the pause before the line, in tenths of a second. It's undefined if unknown.
 //   image: { image, x, y, width, height }
 // 'undone' holds { item, index } so that redo puts things back exactly where they were.
@@ -70,6 +71,7 @@ let lasso = null;                       // { pointerId, moving, at, points }, wi
 let ignoredPen = null;                  // A pen that landed outside the pages
 let tool = "pen";                       // Or "erase" or "lasso"
 let usePrediction = true;
+let useTidy = true;                     // Draw lines without hooks and with loops closed
 let penLiftedAt = -Infinity;
 let drewThisFrame = false;
 let drawPending = false;
@@ -160,11 +162,23 @@ function newPage(items = [], inkSize = 0) {
 }
 
 function newLine(d, t) {
-  return { d, t, path: null, points: null };
+  return { d, t, tidy: null, path: null, points: null };
 }
 
-function linePath(line) {
-  return line.path ??= new Path2D(line.d);
+const shownPath = (line) => useTidy ? line.tidy ??= tidyPath(line.d) : line.d;
+const linePath = (line) => line.path ??= new Path2D(shownPath(line));
+
+// The saved lines don't change, so this works on everything already written. Pages out of view are redrawn when they're next seen.
+function toggleTidy() {
+  useTidy = !useTidy;
+  for (const page of pages) {
+    forgetBitmap(page);
+    for (const item of [...page.items, ...page.undone.map((entry) => entry.item)]) {
+      if (item.d) { item.path = item.points = null; }
+    }
+  }
+  queueRedraw();
+  saveSettings();
 }
 
 function forStorage(page) {
@@ -191,12 +205,13 @@ function loadSettings() {
     const settings = JSON.parse(localStorage.getItem("wordnotes-settings") ?? "{}");
     statsPanel.hidden = !settings.diagnostics;
     usePrediction = settings.prediction ?? true;
+    useTidy = settings.tidy ?? true;
   } catch { /* Use the defaults */ }
 }
 
 function saveSettings() {
   try {
-    localStorage.setItem("wordnotes-settings", JSON.stringify({ diagnostics: !statsPanel.hidden, prediction: usePrediction }));
+    localStorage.setItem("wordnotes-settings", JSON.stringify({ diagnostics: !statsPanel.hidden, prediction: usePrediction, tidy: useTidy }));
   } catch { /* Not important enough to interrupt */ }
 }
 
@@ -828,7 +843,7 @@ function limitMove(lines, dx, dy) {
   return [round(limit(dx, left, right, PAGE_WIDTH)), round(limit(dy, top, bottom, PAGE_HEIGHT))];
 }
 
-const linePoints = (line) => line.points ??= pathToPoints(line.d);
+const linePoints = (line) => line.points ??= pathToPoints(shownPath(line));
 const linesBounds = (lines) => boundsOf([...lines].flatMap(linePoints));
 const moveOutline = (outline, dx, dy) => outline.map(([x, y]) => [x + dx, y + dy]);
 
@@ -1352,6 +1367,7 @@ function connectMenu() {
   element("export-svg").addEventListener("click", () => exportWorkbook(false));
   command("reset", resetWorkbook);
   command("predict", () => { usePrediction = !usePrediction; saveSettings(); });
+  command("tidy", toggleTidy);
   command("diagnostics", () => { statsPanel.hidden = !statsPanel.hidden; saveSettings(); showStats(); });
   element("page-cancel").addEventListener("click", () => element("page-dialog").close());
   command("erase", () => toggleTool("erase"));
@@ -1380,6 +1396,7 @@ function updateMenu() {
   element("undo").disabled = !page.items.length;
   element("redo").disabled = !page.undone.length;
   element("predict").textContent = `Pen Prediction: ${usePrediction ? "On" : "Off"}`;
+  element("tidy").textContent = `Stroke Tidy: ${useTidy ? "On" : "Off"}`;
   element("diagnostics").textContent = statsPanel.hidden ? "Show Diagnostics" : "Hide Diagnostics";
 }
 
