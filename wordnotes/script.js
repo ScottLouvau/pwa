@@ -26,6 +26,7 @@ const GLIDE_TIME = 500;                 // Larger glides farther. This matches n
 const MAX_SPEED = 10;
 const SHORT_SWIPE = 40;                 // Swipes shorter than this only stop the page. They never start a glide.
 const SLOW_PAN = 1000;                  // Nor do pans that would take this long or longer to cross the window
+const TRACKPAD_PAUSE = 150;             // Trackpad scrolling or zooming has ended after this long without an event
 const PULL_TO_ADD = 140;                // Drag this far past the end to add a page
 const ERASER_RADIUS = 16;               // On screen, so zooming in erases more precisely
 const HANDLE_RADIUS = 9;
@@ -34,6 +35,9 @@ const LASSO_REACH = 16;                 // A finger this close outside the lasso
 const SELECTION_COLOR = "#0a84ff";
 
 const MAX_BITMAP_PIXELS = 8e6;          // Per page. Zoomed in past this, pages are redrawn from their paths.
+
+// An iPad says it's a Mac, but no Mac has a touch screen
+const isMobile = /iPhone|iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 
 const element = (id) => document.getElementById(id);
 const stage = element("stage");
@@ -78,6 +82,8 @@ let motionAt = 0;
 let glide = { x: 0, y: 0 };             // Current glide speed, in pixels per millisecond
 let selected = null;                    // { page, item } for the image being adjusted, or
                                         // { page, lines, outline, offset } for lines in a lasso. offset is how far they've been dragged.
+let trackpadTimer = 0;                  // Nonzero while a trackpad or mouse wheel is scrolling or zooming
+let pinchScale = 1;                     // Safari's total for the current trackpad pinch
 let redrawQueued = false;
 let holdPoint = null;
 
@@ -101,6 +107,13 @@ async function startup() {
   // Stops the iPad's own gestures (text selection, magnifier, Scribble) from taking pen input
   for (const type of ["touchstart", "touchmove"]) {
     stage.addEventListener(type, (event) => event.preventDefault(), { passive: false });
+  }
+  // On the whole document, so that a pinch over the toolbar or a menu doesn't zoom the browser
+  document.addEventListener("wheel", onWheel, { passive: false });
+  // Safari on a Mac has its own events for a trackpad pinch. An iPad also sends them for fingers, which are handled as touches.
+  if (!isMobile) {
+    document.addEventListener("gesturestart", onPinch, { passive: false });
+    document.addEventListener("gesturechange", onPinch, { passive: false });
   }
   document.addEventListener("visibilitychange", () => { if (document.hidden) { saveView(); } });
   document.addEventListener("paste", (event) => {
@@ -286,7 +299,7 @@ function currentPage() {
 
 // ---- Drawing ----
 
-const isMoving = () => motion !== null || pull > 0 || (gesture?.mode === "pan");
+const isMoving = () => motion !== null || pull > 0 || trackpadTimer !== 0 || (gesture?.mode === "pan");
 
 function queueRedraw() {
   if (redrawQueued) { return; }
@@ -963,17 +976,75 @@ function panBy(dx, dy) {
 }
 
 function zoom(last, now, other) {
-  pull = 0;
   const oldGap = Math.hypot(last.x - other.x, last.y - other.y) || 1;
   const newGap = Math.hypot(now.x - other.x, now.y - other.y) || 1;
-  const scale = Math.min(fitScale() * MAX_ZOOM, Math.max(fitScale(), view.scale * newGap / oldGap));
   // Keep the point that was midway between the fingers midway between them
-  const oldX = (last.x + other.x) / 2 - bounds.left, oldY = (last.y + other.y) / 2 - bounds.top;
-  const newX = (now.x + other.x) / 2 - bounds.left, newY = (now.y + other.y) / 2 - bounds.top;
-  view.x = newX - (oldX - view.x) * scale / view.scale;
-  view.y = newY - (oldY - view.y) * scale / view.scale;
+  const middle = (at) => ({ x: (at.x + other.x) / 2, y: (at.y + other.y) / 2 });
+  zoomBy(newGap / oldGap, middle(last), middle(now));
+}
+
+// Zoom so that what was at one screen position ends up at another
+function zoomBy(factor, from, to) {
+  pull = 0;
+  const scale = Math.min(fitScale() * MAX_ZOOM, Math.max(fitScale(), view.scale * factor));
+  view.x = to.x - bounds.left - (from.x - bounds.left - view.x) * scale / view.scale;
+  view.y = to.y - bounds.top - (from.y - bounds.top - view.y) * scale / view.scale;
   view.scale = scale;
   clampView();
+}
+
+// ---- Trackpad and mouse wheel ----
+
+// If the browser itself is zoomed in, let it handle the trackpad so that it can be zoomed back out
+const isBrowserZoomed = () => window.visualViewport?.scale > 1.01;
+
+// macOS keeps sending these after a fast swipe, slowing down until they stop or the trackpad is touched, so there's no need for a glide
+function onWheel(event) {
+  if (isBrowserZoomed()) { return; }
+  const isPinch = event.ctrlKey;    // How Chrome reports a trackpad pinch
+  const isOverStage = stage.contains(event.target);
+  if (!isOverStage && !isPinch) { return; }    // The menu can scroll
+  event.preventDefault();
+  if (!isOverStage || !startTrackpad()) { return; }
+
+  if (isPinch) {
+    const at = { x: event.clientX, y: event.clientY };
+    zoomBy(Math.exp(-event.deltaY / 100), at, at);
+  } else {
+    panBy(-event.deltaX, -event.deltaY);
+    pull = 0;    // Nothing says when the fingers lift, so pulling to add a page is only for touch
+  }
+}
+
+function onPinch(event) {
+  if (isBrowserZoomed()) {
+    pinchScale = event.scale;
+    return;
+  }
+  event.preventDefault();
+  const factor = event.type === "gesturestart" ? 1 : event.scale / pinchScale;
+  pinchScale = event.scale;
+  if (!stage.contains(event.target) || !startTrackpad()) { return; }
+  const at = { x: event.clientX, y: event.clientY };
+  zoomBy(factor, at, at);
+}
+
+// Returns false if the page can't move now, because something is being drawn or touched
+function startTrackpad() {
+  if (isPenBusy() || gesture) { return false; }
+  closeMenus();
+  stopMotion();
+  clearTimeout(trackpadTimer);
+  trackpadTimer = setTimeout(endTrackpad, TRACKPAD_PAUSE);
+  queueRedraw();
+  return true;
+}
+
+function endTrackpad() {
+  trackpadTimer = 0;
+  queueRedraw();    // At full sharpness
+  saveView();
+  showStats();
 }
 
 // ---- Motion ----
@@ -1536,7 +1607,7 @@ function toSvg(page, imageHref) {
 function exportPage() {
   const index = currentPage();
   const svg = toSvg(pages[index], (id) => toDataUrl(imageBytes.get(id)));
-  share(new File([svg], `WordNotes-page-${pageNumber(index)}.svg`, { type: "image/svg+xml" }));
+  saveFile(new File([svg], `WordNotes-page-${pageNumber(index)}.svg`, { type: "image/svg+xml" }));
 }
 
 // A ZIP with a file for each page, in the binary format or as an SVG, and one for each board
@@ -1553,7 +1624,7 @@ function exportWorkbook(isCompact) {
     })),
   ];
   const now = new Date();
-  share(new File(zip(files, now), `WordNotes-${fileDate(now)}${isCompact ? "-compact" : ""}.zip`, { type: "application/zip" }));
+  saveFile(new File(zip(files, now), `WordNotes-${fileDate(now)}${isCompact ? "-compact" : ""}.zip`, { type: "application/zip" }));
 }
 
 const fileDate = (now) => [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
@@ -1566,8 +1637,9 @@ function toDataUrl(bytes) {
   return `data:${imageType(bytes)};base64,${btoa(text)}`;
 }
 
-async function share(file) {
-  if (navigator.canShare?.({ files: [file] })) {
+// Share on an iPad or iPhone, and download everywhere else
+async function saveFile(file) {
+  if (isMobile && navigator.canShare?.({ files: [file] })) {
     try {
       await navigator.share({ files: [file] });
     } catch (error) {
