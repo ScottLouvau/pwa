@@ -45,14 +45,18 @@ export function pngPixels(bytes) {
 function unfilter(filter, row, above, size) {
   const out = new Uint8Array(row.length);
   for (let i = 0; i < row.length; i++) {
-    const left = out[i - size] ?? 0, up = above[i], corner = above[i - size] ?? 0;
-    out[i] = row[i] + [0, left, up, left + up >> 1, paeth(left, up, corner)][filter];
+    const left = i < size ? 0 : out[i - size], up = above[i];
+    let guess = 0;
+    if (filter === 1) { guess = left; }
+    if (filter === 2) { guess = up; }
+    if (filter === 3) { guess = left + up >> 1; }
+    if (filter === 4) { guess = paeth(left, up, i < size ? 0 : above[i - size]); }
+    out[i] = row[i] + guess;
   }
   return out;
 }
 
 function paeth(left, up, corner) {
-  const guess = left + up - corner;
-  const [a, b, c] = [left, up, corner].map((value) => Math.abs(guess - value));
+  const a = Math.abs(up - corner), b = Math.abs(left - corner), c = Math.abs(left + up - 2 * corner);
   return a <= b && a <= c ? left : b <= c ? up : corner;
 }

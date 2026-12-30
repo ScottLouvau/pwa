@@ -1,7 +1,7 @@
 // Shrinks a pasted picture to a small PNG with a 32 color palette.
 import { crc32 } from "./zip.js";
 
-const MAX_WIDTH = 720;
+export const MAX_WIDTH = 720;
 const PALETTE_SIZE = 32;
 const MAX_COLORS = 20000;       // More than this is a photo, which a small palette would ruin
 const MAX_ERROR = 8;            // Typical color error allowed, out of 255
@@ -33,8 +33,9 @@ async function fullColorPng(canvas) {
   return new Uint8Array(await blob.arrayBuffer());
 }
 
-async function palettePng(pixels, width, height) {
-  if (!("CompressionStream" in window)) { return null; }
+// Returns null if a small palette would ruin it
+export async function palettePng(pixels, width, height) {
+  if (!("CompressionStream" in globalThis)) { return null; }
 
   const counts = new Map();
   for (let i = 0; i < pixels.length; i += 4) {

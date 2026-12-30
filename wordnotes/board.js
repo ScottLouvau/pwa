@@ -2,14 +2,14 @@
 // Letters are compared by how much of each small block they cover, not exactly, because iPadOS updates change their edges a little.
 
 const TILE = 112;
-const STEP = 121;               // From one tile to the next
-const EDGE = 4;                 // Around the whole board
-const WIDTH = 5 * STEP - 1;
-const MAX_ROWS = 6;
+export const STEP = 121;        // From one tile to the next
+export const EDGE = 4;          // Around the whole board
+export const WIDTH = 5 * STEP - 1;
+export const MAX_ROWS = 6;
 
 export const GREEN = "hsl(115, 29%, 43%)";
 const BACKGROUND = { fill: "hsl(240, 3%, 7%)", rgb: [17, 17, 18] };
-const TILES = [
+export const TILES = [
   { fill: "hsl(240, 2%, 23%)", rgb: [57, 57, 60] },
   { fill: "hsl(49, 51%, 47%)", rgb: [181, 159, 59] },
   { fill: GREEN, rgb: [83, 141, 78] },
@@ -127,15 +127,16 @@ export async function convertBoard(blob) {
     const context = canvas.getContext("2d", { willReadFrequently: true });
     context.drawImage(source, 0, 0);
     const board = readBoard(context.getImageData(0, 0, width, height).data, width, height);
-    return board && { bytes: new TextEncoder().encode(boardToSvg(board, context)), width, height };
+    context.font = "bold 66px Arial";
+    return board && { bytes: new TextEncoder().encode(boardToSvg(board, (letter) => context.measureText(letter))), width, height };
   } finally {
     source.close();
   }
 }
 
 // The same as toClipboardImage in the Wordle app, so boards look alike and can be read alike however they were pasted
-function boardToSvg(board, context) {
-  context.font = "bold 66px Arial";
+// measure: returns a letter's size, like measureText
+export function boardToSvg(board, measure) {
   const round = (n) => Math.round(n * 10) / 10;
   const height = board.length * STEP - 1;
   const paths = new Map();
@@ -144,7 +145,7 @@ function boardToSvg(board, context) {
     const lefts = [], bottoms = [];
     tiles.forEach(({ fill }, column) => {
       const left = EDGE + column * STEP, top = EDGE + row * STEP;
-      const { actualBoundingBoxRight, actualBoundingBoxAscent } = context.measureText(guess[column]);
+      const { actualBoundingBoxRight, actualBoundingBoxAscent } = measure(guess[column]);
       lefts.push(round(left + (TILE - actualBoundingBoxRight) / 2));
       bottoms.push(round(top + (TILE + actualBoundingBoxAscent) / 2));
       paths.set(fill, `${paths.get(fill) ?? ""}M${left} ${top}h${TILE}v${TILE}h-${TILE}z`);
