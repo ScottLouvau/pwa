@@ -8,9 +8,12 @@ export const LINE_WIDTH = 1.8;
 const FIT_TOLERANCE = 0.35;   // Farthest a fitted curve may be from the samples
 const MIN_SPACING = 0.15;     // Drop samples closer together than this
 const TANGENT_SPAN = 0.8;     // Measure line direction over at least this distance
-const MAX_HOOK = 2;           // Trim at most this much from each end of a line,
-const MAX_HOOK_PART = 0.25;   // and at most this part of its length
+const MAX_HOOK = 4;           // Trim at most this much from each end of a line,
+const MAX_HOOK_PART = 0.4;    // and at most this part of its length
 const HOOK_TURN = 0.5;        // A hook turns by more than 60 degrees (this is the cosine)
+const HOOK_REACH = 0.9;       // and stays this close to the rest of the line, so it's mostly hidden by it.
+const MAX_BACK_REACH = 1.6;   // One that doubles back (turns by more than 120 degrees) may reach this far,
+const BACK_REACH_PART = 0.08; // but only this part of the line's length, to keep the short side of a checkmark
 const PRECISION = 10;         // Path coordinates are rounded to 1/PRECISION
 
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
@@ -124,34 +127,34 @@ function clean(samples) {
 }
 
 // Remove the small hook the pen makes at the end of a line as it lifts (or lands, if 'points' is reversed).
-// Round caps would turn it into a bump.
+// Round caps would turn it into a bump. A short end that reaches away from the line is meant to be there,
+// like the edges of a square bracket.
 function trimHook(points) {
   let total = 0;
   for (let i = 1; i < points.length; i++) { total += distance(points[i], points[i - 1]); }
-  let allowed = Math.min(MAX_HOOK, total * MAX_HOOK_PART);
-  let end = points.length - 1;
+  const allowed = Math.min(MAX_HOOK, total * MAX_HOOK_PART);
+  const backReach = Math.max(HOOK_REACH, Math.min(MAX_BACK_REACH, total * BACK_REACH_PART));
+  const last = points.length - 1;
 
-  // Cut at the sharpest turn near the end, then look again, because a hook can have several turns
-  while (true) {
-    let sharpest = HOOK_TURN, corner = -1, cornerLength = 0, length = 0;
-    for (let i = end - 1; i > 0; i--) {
-      length += distance(points[i], points[i + 1]);
-      if (length > allowed) { break; }
-      const back = direction(points, i, 0), ahead = direction(points, i, end, Infinity);
-      const straightness = -dot(back, ahead);
-      if (straightness < sharpest) { sharpest = straightness; corner = i; cornerLength = length; }
-    }
-    if (corner < 0) { return points.slice(0, end + 1); }
-    end = corner;
-    allowed -= cornerLength;
+  // Cut at the farthest turn that leaves only a hook after it, because a hook can have several turns
+  let end = last, length = 0;
+  for (let i = last - 1; i > 0; i--) {
+    length += distance(points[i], points[i + 1]);
+    if (length > allowed) { break; }
+    const straightness = -dot(direction(points, i, 0), direction(points, i, last));
+    if (straightness >= HOOK_TURN) { continue; }
+    const reach = straightness < -HOOK_TURN ? backReach : HOOK_REACH;
+    const rest = points.slice(0, i + 1);
+    if (points.slice(i + 1).every((p) => distanceToPoints(p, rest) <= reach)) { end = i; }
   }
+  return points.slice(0, end + 1);
 }
 
 // Unit vector leaving points[from] toward points[to]
-function direction(points, from, to, span = TANGENT_SPAN) {
+function direction(points, from, to) {
   const step = Math.sign(to - from);
   let i = from + step;
-  while (i !== to && distance(points[i], points[from]) < span) { i += step; }
+  while (i !== to && distance(points[i], points[from]) < TANGENT_SPAN) { i += step; }
   const d = sub(points[i], points[from]);
   const length = Math.hypot(...d) || 1;
   return [d[0] / length, d[1] / length];
