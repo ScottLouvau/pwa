@@ -275,6 +275,7 @@ pub fn assess_and_simulate(guesses: Option<&str>, valid: &Vec<Word>, answers: &V
     output += "\n\n";
     output += &format!("=> {turns:.3} avg turns ({answer} x{simulate_game_count})\n\n");
     output += "* = best in-cluster guesses\n";
+    output += "n = non-obscure non-answer\n";
     output += "x = best out-of-cluster guess\n";
     output += "s = strategy guess\n";
     output += "> = actual guess\n";
@@ -289,7 +290,7 @@ pub fn assess_and_simulate(guesses: Option<&str>, valid: &Vec<Word>, answers: &V
 ///   - Was the guess optimal? Was the standard one optimal?
 /// 
 ///  OUTPUT:
-///  - Show each guess, response, and remaining answer count (and how many words might look like answers, if more).
+///  - Show each guess, response, and remaining answer count (and how many other non-obscure words also match, if any).
 ///  - If few enough answers are left, ...
 ///     - Show each answer with expected total turns if chosen and clusters.
 ///     - Sort with the best choices last.
@@ -297,6 +298,7 @@ pub fn assess_and_simulate(guesses: Option<&str>, valid: &Vec<Word>, answers: &V
 ///     - Next move (if in cluster) marked with '>'.
 /// 
 ///  - Empty line between in-cluster options and any others shown.
+///  - If very few answers are left, show the other non-obscure words left marked with 'n', best choices last.
 ///  - Show up to five optimal out-of-cluster guesses, most letters found first.
 ///  - Show next standard guess marked with 's', unless there are few enough words left to guess.
 ///  - Show actual next guess marked with '>'.
@@ -323,7 +325,7 @@ pub fn assess(answer: Word, guesses: Vec<Word>, valid: &Vec<Word>, mut answers_l
 
         // Show turn #, guess, response, and answer count left
         result += &format!("\n{turns}) {guess}: {response} -> {count_left}");
-        if words_left.len() > count_left { result += &format!(" ({} words)", words_left.len()); }
+        if words_left.len() > count_left { result += &format!(" (+{} non-obscure)", words_left.len() - count_left); }
         result.push('\n');
 
         // Stop here if we solved it
@@ -352,6 +354,18 @@ pub fn assess(answer: Word, guesses: Vec<Word>, valid: &Vec<Word>, mut answers_l
                     let mut mark = String::new();
                     if *score == best_score { mark.push('*'); }
                     result += &format!("{:>5} {}  {:.2}  {}\n", mark, choice, (turns as f64) + 1.0 + score, cv.to_string());
+                }
+
+                // With very few answers left, also show the non-obscure words left which aren't answers.
+                if count_left <= 8 {
+                    let others = words_left.iter().copied().filter(|word| !answers_left.contains(word)).collect::<Vec<_>>();
+                    let mut ranked = rank_all_cluster(&others, &answers_left, &words_left);
+                    ranked.sort_by(|l, r| r.0.total_cmp(&l.0).then_with(|| letters_found(l).cmp(&letters_found(r))));
+
+                    if !ranked.is_empty() { result += "\n"; }
+                    for (score, choice, cv) in ranked.iter() {
+                        result += &format!("{:>5} {}  {:.2}  {}\n", "n", choice, (turns as f64) + 1.0 + score, cv.to_string());
+                    }
                 }
 
                 // If no in-cluster guess is ideal, also show the best possible guess from all valid words
@@ -563,7 +577,10 @@ mod tests {
 
         // Show both counts. DIXIT and BIGHT can be random guesses, but only answers count toward the average.
         let result = super::assess(w("fight"), vec![w("soare"), w("fight")], &words, answers, words.clone(), &mut player);
-        assert!(result.contains("-> 3 (5 words)"));
+        assert!(result.contains("-> 3 (+2 non-obscure)\n"));
+
+        // List the other words between the answers and the out-of-cluster guesses, best last.
+        assert!(result.contains("    * might  2.83  [2]\n\n    n dixit  3.67  [1, 1]\n    n bight  3.33  [1, 1]\n\n"));
 
         // MIGHT leaves DIGIT alone (1 turn) and BIGHT or FIGHT (1.5 turns), so 1 + 1 + 2.5 / 3 turns.
         assert!(result.contains("might  2.83  [2]"));
